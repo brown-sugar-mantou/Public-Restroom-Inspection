@@ -390,7 +390,7 @@
 
     .floating-upload-bar {
       position: fixed;
-      bottom: 84px;
+      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
       left: 50%;
       transform: translateX(-50%) translateY(160px);
       width: calc(100% - 28px);
@@ -535,58 +535,6 @@
       color: white; display: flex; align-items: center; justify-content: center; font-size: 28px; cursor: pointer;
     }
 
-    .filter-scroll-wrapper { margin-top: 8px; margin-bottom: 14px; overflow-x: auto; scrollbar-width: none; }
-    .filter-scroll-wrapper::-webkit-scrollbar { display: none; }
-    .filter-bar { display: flex; gap: 10px; padding-bottom: 6px; padding-left: 2px; }
-    .filter-chip {
-      padding: 9px 18px; border-radius: 16px; background-color: var(--bg-surface);
-      font-size: 15px; font-weight: 800; border: 2.5px solid var(--border-card);
-      cursor: pointer; color: var(--text-muted); white-space: nowrap;
-      box-shadow: 0 4px 0 var(--border-subtle);
-    }
-    .filter-chip:active { transform: translateY(2px); }
-    .filter-chip.active {
-      background: linear-gradient(180deg, #38BDF8 0%, #0284C7 100%);
-      color: #FFFFFF; border-color: #0369A1; box-shadow: 0 4px 0 #075985;
-    }
-
-    #historyListContainer { display: flex; flex-direction: column; gap: 12px; }
-    .history-card {
-      background-color: var(--bg-surface);
-      border: 3px solid var(--border-card); border-radius: 22px; padding: 16px 18px;
-      display: flex; justify-content: space-between; align-items: center;
-      position: relative; overflow: hidden; box-shadow: 0 5px 0 var(--border-subtle);
-    }
-    .history-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: linear-gradient(180deg, #FBBF24, #38BDF8); }
-    .hist-left { display: flex; align-items: center; gap: 14px; }
-    .hist-badge {
-      width: 44px; height: 44px; border-radius: 14px; background-color: #0F172A;
-      border: 2px solid #0284C7; color: #38BDF8; display: flex; align-items: center; justify-content: center;
-      font-weight: 900; font-size: 18px; flex-shrink: 0;
-    }
-    .hist-info { display: flex; flex-direction: column; gap: 4px; }
-    .hist-name { font-size: 17px; font-weight: 800; color: #FFFFFF; }
-    .hist-code { font-size: 13px; color: #94A3B8; font-weight: 700; display: flex; align-items: center; gap: 4px; }
-    .hist-right { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
-    
-    .hist-user-chip {
-      font-size: 13px; color: #FFFFFF; font-weight: 800; background-color: #0F172A; 
-      padding: 6px 12px; border-radius: 12px; display: flex; align-items: center; gap: 6px; border: 2px solid var(--border-card);
-    }
-    .hist-user-avatar { width: 22px; height: 22px; border-radius: 50%; background-color: var(--cartoon-amber); color: #78350F; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900; }
-
-    /* 底部導覽列：深藍風格 */
-    .tab-bar {
-      position: fixed; bottom: 0; left: 0; right: 0; 
-      background-color: var(--bg-surface);
-      border-top: 3px solid var(--border-card); display: flex; justify-content: space-around;
-      padding: 10px 0 calc(14px + env(safe-area-inset-bottom, 4px)); z-index: 1000;
-    }
-    .tab-item { display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--text-muted); cursor: pointer; width: 70px; }
-    .tab-item.active { color: #38BDF8; }
-    .tab-icon { font-size: 26px; }
-    .tab-text { font-size: 12px; font-weight: 900; }
-
     .bottom-sheet-overlay { position: fixed; inset: 0; background-color: rgba(0, 0, 0, 0.7); z-index: 2000; display: flex; align-items: flex-end; opacity: 0; transition: opacity 0.2s; }
     .bottom-sheet {
       background-color: var(--bg-surface);
@@ -641,10 +589,6 @@
       opacity: 1;
       pointer-events: none !important;
     }
-
-    .skeleton-card { display: flex; gap: 16px; padding: 18px; border: 3px solid var(--border-subtle); background-color: var(--bg-surface); border-radius: 20px; margin-bottom: 12px; }
-    .skeleton-badge { width: 44px; height: 44px; border-radius: 14px; background-color: #0F172A; }
-    .skeleton-line { height: 16px; border-radius: 6px; background-color: #0F172A; margin-bottom: 8px; }
 
     #globalLoader {
       position: fixed; inset: 0; background-color: rgba(11, 19, 43, 0.88);
@@ -794,38 +738,6 @@
       </div>
     </div>
 
-    <div class="container hidden" id="page-history">
-      <div class="filter-scroll-wrapper">
-        <div class="filter-bar" id="filterBar">
-          <span class="filter-chip active" data-filter="currentUser">我的紀錄</span>
-          <span class="filter-chip" data-filter="all">全部紀錄</span>
-          <span class="filter-chip" data-filter="重點公廁">重點</span>
-          <span class="filter-chip" data-filter="優等公廁">優等</span>
-        </div>
-      </div>
-      
-      <div id="historyListContainer">
-        <div id="historyBody">
-          <div class="skeleton-card"><div class="skeleton-badge"></div><div style="flex:1"><div class="skeleton-line" style="width: 60%;"></div><div class="skeleton-line" style="width: 40%; height:14px;"></div></div></div>
-          <div class="skeleton-card"><div class="skeleton-badge"></div><div style="flex:1"><div class="skeleton-line" style="width: 50%;"></div><div class="skeleton-line" style="width: 30%; height:14px;"></div></div></div>
-        </div>
-        <div class="empty-state hidden" id="historyEmpty" style="background-color: var(--bg-surface); border-radius: 22px; border: 3px solid var(--border-card); margin-top: 16px;">
-          <i class="material-icons">history</i>
-          <p style="font-weight: 800; font-size: 17px; color: #FFFFFF;">尚無符合的巡檢紀錄</p>
-        </div>
-      </div>
-    </div>
-
-    <div class="tab-bar">
-      <div class="tab-item active" data-page="upload" onclick="switchPage('upload', '公廁上傳')">
-        <i class="material-icons tab-icon">add_box</i>
-        <span class="tab-text">巡檢上傳</span>
-      </div>
-      <div class="tab-item" data-page="history" onclick="switchPage('history', '巡檢紀錄')">
-        <i class="material-icons tab-icon">stacks</i>
-        <span class="tab-text">團隊紀錄</span>
-      </div>
-    </div>
   </div>
 
   <div id="floatingUploadBar" class="floating-upload-bar">
@@ -893,7 +805,7 @@
     };
 
     let allData = [], photoQueue = [], selectedToilet = null, currentSheetType = '', selectedType = '重點公廁';
-    let allHistory = [], currentFilter = 'currentUser', currentGroupRows = [], isDataLoaded = false;
+    let allHistory = [], currentGroupRows = [], isDataLoaded = false;
     let toastTimer = null;
     let isUploading = false, cancelRequested = false;
     let isProcessingFiles = false;
@@ -1127,7 +1039,6 @@
             allHistory = res.history;
             try { safeStorage.setItem('toilet_history_cache_v2', JSON.stringify(allHistory)); } catch (e) {}
             if (document.getElementById('app-main').style.display !== 'none') {
-              renderHistory(allHistory);
               if (currentGroupRows.length > 0 && selectedToilet) {
                 const activeRow = currentGroupRows.find(r => r[2] === selectedToilet.id) || currentGroupRows[0];
                 renderSubTasks(activeRow);
@@ -1157,9 +1068,6 @@
         if (res && res.success && Array.isArray(res.history)) {
           allHistory = res.history;
           try { safeStorage.setItem('toilet_history_cache_v2', JSON.stringify(allHistory)); } catch (e) {}
-          if (!document.getElementById('page-history').classList.contains('hidden')) {
-            renderHistory(allHistory);
-          }
           if (currentGroupRows.length > 0 && selectedToilet) {
             const activeRow = currentGroupRows.find(r => r[2] === selectedToilet.id) || currentGroupRows[0];
             renderSubTasks(activeRow);
@@ -1185,7 +1093,6 @@
         welcomeScreen.style.display = 'none';
         appMain.style.display = 'block';
         appMain.style.opacity = '1';
-        renderHistory(allHistory);
       }, 200);
     }
 
@@ -1195,7 +1102,6 @@
         welcomeInput.value = newName.trim();
         safeStorage.setItem('toilet_user_name', newName.trim());
         updateAvatar();
-        renderHistory(allHistory);
         showToast('名字已更新');
       }
     }
@@ -1212,17 +1118,6 @@
       
       toast.classList.add('show');
       toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
-    }
-
-    function switchPage(pageId, title) {
-      document.getElementById('page-upload').classList.add('hidden');
-      document.getElementById('page-history').classList.add('hidden');
-      document.getElementById('page-' + pageId).classList.remove('hidden');
-      document.getElementById('pageTitle').innerText = title;
-      document.querySelectorAll('.tab-item').forEach(el => el.classList.remove('active'));
-      document.querySelector(`.tab-item[data-page="${pageId}"]`).classList.add('active');
-
-      if (pageId === 'history') refreshHistoryFromSheet();
     }
 
     document.getElementById('typeSegmented').addEventListener('click', e => {
@@ -2203,51 +2098,6 @@
         }
       }
     }
-
-    function renderHistory(data) {
-      const tbody = document.getElementById('historyBody');
-      const empty = document.getElementById('historyEmpty');
-      document.querySelectorAll('.skeleton-card').forEach(el => el.remove());
-      const currentUser = getUserName();
-      let filtered = currentFilter === 'currentUser' ? data.filter(item => item.user === currentUser) : data;
-      if (currentFilter !== 'all' && currentFilter !== 'currentUser') {
-        filtered = filtered.filter(item => { 
-          const m = allData.find(r => r[3] === item.name); 
-          return m && m[0] === currentFilter; 
-        });
-      }
-
-      if (!filtered.length) { 
-        tbody.innerHTML = ''; 
-        empty.classList.remove('hidden'); 
-        return; 
-      }
-      empty.classList.add('hidden');
-      
-      tbody.innerHTML = filtered.map(r => `
-        <div class="history-card">
-          <div class="hist-left">
-            <div class="hist-badge">${r.no}</div>
-            <div class="hist-info">
-              <div class="hist-name">${r.name}</div>
-              <div class="hist-code"><i class="material-icons" style="font-size:16px;">tag</i>${r.code}</div>
-            </div>
-          </div>
-          <div class="hist-right">
-            <span class="hist-user-chip"><div class="hist-user-avatar">${(r.user||'測').charAt(0)}</div>${r.user||''}</span>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    document.getElementById('filterBar').addEventListener('click', e => {
-      if (e.target.classList.contains('filter-chip')) {
-        document.querySelectorAll('.filter-chip').forEach(el => el.classList.remove('active'));
-        e.target.classList.add('active');
-        currentFilter = e.target.dataset.filter;
-        renderHistory(allHistory);
-      }
-    });
 
   </script>
 </body>
