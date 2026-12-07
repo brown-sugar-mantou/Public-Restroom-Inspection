@@ -965,17 +965,20 @@
       if (isGAS) {
         return new Promise((resolve, reject) => {
           if (action === 'init') {
+            const force = Boolean(payload && payload.force);
             google.script.run.withSuccessHandler(toilets => {
               google.script.run.withSuccessHandler(history => {
                 resolve({ success: true, toilets: toilets || [], history: history || [] });
               }).withFailureHandler(reject).getUploadHistory();
-            }).withFailureHandler(reject).getToiletList();
+            }).withFailureHandler(reject).getToiletList(force);
           } else if (action === 'history') {
             google.script.run.withSuccessHandler(history => {
               resolve({ success: true, history: history || [] });
             }).withFailureHandler(reject).getUploadHistory();
           } else if (action === 'uploadDataBatch') {
             google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).uploadDataBatch(payload);
+          } else if (action === 'recordLog') {
+            google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).recordInspectionLog(payload);
           } else {
             reject(new Error('未知的 GAS 呼叫: ' + action));
           }
@@ -984,7 +987,8 @@
 
       if (action === 'init' || action === 'history') {
         const sep = GAS_EXEC_URL.includes('?') ? '&' : '?';
-        const res = await fetch(`${GAS_EXEC_URL}${sep}action=${action}&_t=${Date.now()}`, {
+        const forceParam = (action === 'init' && payload && payload.force) ? '&force=1' : '';
+        const res = await fetch(`${GAS_EXEC_URL}${sep}action=${action}${forceParam}&_t=${Date.now()}`, {
           method: 'GET',
           redirect: 'follow'
         });
@@ -1090,13 +1094,13 @@
     }
 
     async function forceSyncMasterData() {
-      showToast('正在同步最新公廁名冊與團隊紀錄...');
-      await fetchDataInBackground(true);
+      showToast('正在強制清除快取並同步最新公廁名冊...');
+      await fetchDataInBackground(true, true);
     }
 
-    async function fetchDataInBackground(showSuccessToast = false) {
+    async function fetchDataInBackground(showSuccessToast = false, forceRefresh = false) {
       try {
-        const res = await callBackend('init');
+        const res = await callBackend('init', { force: forceRefresh });
         if (res && res.success) {
           const hadDataBefore = isDataLoaded;
           if (Array.isArray(res.toilets) && res.toilets.length > 0) {
@@ -1105,7 +1109,19 @@
             allData.forEach(r => parseToiletName(r[3]));
             updateMasterCountBadge();
             try { safeStorage.setItem('toilet_master_cache_v2', JSON.stringify(allData)); } catch (e) {}
-            if (!hadDataBefore || !selectedToilet) autoSelectDefault();
+            if (!hadDataBefore || !selectedToilet) {
+              autoSelectDefault();
+            } else if (forceRefresh && selectedToilet) {
+              const updatedRow = allData.find(r => r[2] === selectedToilet.id);
+              if (updatedRow) {
+                const parsed = parseToiletName(updatedRow[3]);
+                document.getElementById('nameText').innerText = parsed.baseName;
+                currentGroupRows = allData.filter(
+                  r => r[0] === updatedRow[0] && r[1] === updatedRow[1] && parseToiletName(r[3]).baseName === parsed.baseName
+                );
+                renderSubTasks(updatedRow);
+              }
+            }
           }
           if (Array.isArray(res.history)) {
             allHistory = res.history;
@@ -1123,7 +1139,7 @@
             btn.disabled = false;
             enterApp();
           }
-          if (showSuccessToast) showToast(`同步完成 (${allData.length} 筆公廁)`);
+          if (showSuccessToast) showToast(`已強制同步最新名冊 (${allData.length} 筆公廁)`);
         }
       } catch (e) {
         console.warn('背景連線伺服器失敗:', e);
