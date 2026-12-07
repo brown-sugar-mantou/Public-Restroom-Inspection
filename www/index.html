@@ -859,6 +859,22 @@
       return getLocalDateStr(timeStr) === todayLocalStr;
     }
 
+    // 本機「今日已完成」紀錄：只存在這支手機，不再讀寫試算表
+    const LOCAL_DONE_KEY = 'toilet_done_local_v1';
+    function loadLocalDone() {
+      try {
+        const arr = JSON.parse(safeStorage.getItem(LOCAL_DONE_KEY) || '[]');
+        const today = getLocalDateStr();
+        allHistory = Array.isArray(arr) ? arr.filter(h => h && isRecordToday(h.time, today)) : [];
+      } catch (e) { allHistory = []; }
+      try { if (window.localStorage) window.localStorage.removeItem('toilet_history_cache_v2'); } catch (e) {}
+    }
+    function saveLocalDone() {
+      const today = getLocalDateStr();
+      allHistory = allHistory.filter(h => isRecordToday(h.time, today));
+      try { safeStorage.setItem(LOCAL_DONE_KEY, JSON.stringify(allHistory)); } catch (e) {}
+    }
+
     const isGAS = typeof google !== 'undefined' && typeof google.script !== 'undefined';
     const welcomeInput = document.getElementById('welcomeNameInput');
     
@@ -878,14 +894,8 @@
         return new Promise((resolve, reject) => {
           if (action === 'init') {
             google.script.run.withSuccessHandler(toilets => {
-              google.script.run.withSuccessHandler(history => {
-                resolve({ success: true, toilets: toilets || [], history: history || [] });
-              }).withFailureHandler(reject).getUploadHistory();
+                resolve({ success: true, toilets: toilets || [] });
             }).withFailureHandler(reject).getToiletList();
-          } else if (action === 'history') {
-            google.script.run.withSuccessHandler(history => {
-              resolve({ success: true, history: history || [] });
-            }).withFailureHandler(reject).getUploadHistory();
           } else if (action === 'uploadDataBatch') {
             google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).uploadDataBatch(payload);
           } else {
@@ -894,7 +904,7 @@
         });
       }
 
-      if (action === 'init' || action === 'history') {
+      if (action === 'init') {
         const sep = GAS_EXEC_URL.includes('?') ? '&' : '?';
         const res = await fetch(`${GAS_EXEC_URL}${sep}action=${action}&_t=${Date.now()}`, {
           method: 'GET',
@@ -913,6 +923,8 @@
     }
 
     window.addEventListener('load', () => {
+      loadLocalDone();
+
       try {
         if ('serviceWorker' in navigator) {
           navigator.serviceWorker.getRegistrations().then(regs => {
@@ -924,7 +936,6 @@
       // 1. 優先從本地快取秒讀名冊
       try {
         const cachedToilets = safeStorage.getItem('toilet_master_cache_v2');
-        const cachedHist = safeStorage.getItem('toilet_history_cache_v2');
         if (cachedToilets) {
           const parsed = JSON.parse(cachedToilets);
           if (Array.isArray(parsed) && parsed.length > 0) {
@@ -934,10 +945,6 @@
             updateMasterCountBadge();
             autoSelectDefault();
           }
-        }
-        if (cachedHist) {
-          const parsedH = JSON.parse(cachedHist);
-          if (Array.isArray(parsedH)) allHistory = parsedH;
         }
       } catch (e) {}
 
@@ -953,9 +960,6 @@
           ['列管公廁', '中寮鄉', 'M080000012', '中寮鄉公所1F-男廁', '中寮鄉公所'],
           ['列管公廁', '中寮鄉', 'M080000030', '中寮鄉公所1F-無障礙廁所', '中寮鄉公所']
         ];
-        allHistory = [
-          { no: 1, code: 'M010000001', name: '南投市中山公園女廁', user: savedUser || '巡檢員', time: new Date().toISOString() }
-        ];
         isDataLoaded = true;
         allData.forEach(r => parseToiletName(r[3]));
         updateMasterCountBadge();
@@ -968,17 +972,6 @@
     window.addEventListener('focus', () => {
       if (isPickerAwaiting && !isProcessingFiles) {
         showGlobalLoadingImmediate("正在從相簿接收照片，請稍候...");
-      }
-    });
-
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        if (isPickerAwaiting && !isProcessingFiles) {
-          showGlobalLoadingImmediate("正在從相簿接收照片，請稍候...");
-        }
-        if (isDataLoaded && !isUploading) {
-          refreshHistoryFromSheet();
-        }
       }
     });
 
@@ -1018,16 +1011,6 @@
             try { safeStorage.setItem('toilet_master_cache_v2', JSON.stringify(allData)); } catch (e) {}
             if (!hadDataBefore || !selectedToilet) autoSelectDefault();
           }
-          if (Array.isArray(res.history)) {
-            allHistory = res.history;
-            try { safeStorage.setItem('toilet_history_cache_v2', JSON.stringify(allHistory)); } catch (e) {}
-            if (document.getElementById('app-main').style.display !== 'none') {
-              if (currentGroupRows.length > 0 && selectedToilet) {
-                const activeRow = currentGroupRows.find(r => r[2] === selectedToilet.id) || currentGroupRows[0];
-                renderSubTasks(activeRow);
-              }
-            }
-          }
           const btn = document.getElementById('enterBtn');
           if (btn.disabled) {
             btn.disabled = false;
@@ -1043,20 +1026,6 @@
           enterApp();
         }
       }
-    }
-
-    async function refreshHistoryFromSheet() {
-      try {
-        const res = await callBackend('history');
-        if (res && res.success && Array.isArray(res.history)) {
-          allHistory = res.history;
-          try { safeStorage.setItem('toilet_history_cache_v2', JSON.stringify(allHistory)); } catch (e) {}
-          if (currentGroupRows.length > 0 && selectedToilet) {
-            const activeRow = currentGroupRows.find(r => r[2] === selectedToilet.id) || currentGroupRows[0];
-            renderSubTasks(activeRow);
-          }
-        }
-      } catch (e) {}
     }
 
     function getUserName() { return welcomeInput.value.trim(); }
@@ -2009,25 +1978,6 @@
           }
           await Promise.all(workers);
 
-          // =================================================================
-          // 第三步：一次性寫入試算表記錄 (單次寫入僅需 0.5 秒)
-          // =================================================================
-          if (!hasError && totalUploaded > 0 && !cancelRequested) {
-            btnText.innerText = '寫入巡檢紀錄...';
-            progressStatusText.innerText = '正在寫入試算表...';
-            await callBackend('recordLog', {
-              type: selectedToilet.type,
-              township: selectedToilet.township,
-              id: selectedToilet.id,
-              name: selectedToilet.name,
-              unit: selectedToilet.unit,
-              user: user,
-              totalPhotoCount: totalUploaded,
-              folderUrl: sharedFolderUrl,
-              allPhotoUrls: accumulatedUrls,
-              dateSeq: sharedSeqNo
-            });
-          }
         }
 
         if (totalUploaded > 0) {
@@ -2039,7 +1989,7 @@
             user: user, 
             time: new Date().toISOString() 
           });
-          try { safeStorage.setItem('toilet_history_cache_v2', JSON.stringify(allHistory)); } catch (e) {}
+          saveLocalDone();
           checkGroupCompletion();
         }
 

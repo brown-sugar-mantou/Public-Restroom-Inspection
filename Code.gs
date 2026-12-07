@@ -2,8 +2,7 @@ const SHEET_ID = '1Tm7dtdg3aPox3OW4aGWZLLi4pwkW8FYEF2ip-7XYc64';
 
 /**
  * 處理 GET 請求：
- * - 若帶有 ?action=init，回傳公廁名冊與上傳紀錄 JSON（供 GitHub Pages 前端呼叫）
- * - 若帶有 ?action=history，回傳最新上傳紀錄 JSON
+ * - 若帶有 ?action=init，回傳公廁名冊 JSON（供 GitHub Pages 前端呼叫）
  * - 若無參數，回傳原本的 HtmlService 頁面（相容舊版 GAS 網址直接開啟）
  */
 function doGet(e) {
@@ -14,8 +13,7 @@ function doGet(e) {
   if (action === 'init') {
     return createJsonResponse({
       success: true,
-      toilets: getToiletList(),
-      history: getUploadHistory()
+      toilets: getToiletList()
     });
   }
 
@@ -23,13 +21,6 @@ function doGet(e) {
     return createJsonResponse({
       success: true,
       toilets: getToiletList()
-    });
-  }
-
-  if (action === 'history') {
-    return createJsonResponse({
-      success: true,
-      history: getUploadHistory()
     });
   }
 
@@ -60,15 +51,7 @@ function doPost(e) {
     if (action === 'init') {
       return createJsonResponse({
         success: true,
-        toilets: getToiletList(),
-        history: getUploadHistory()
-      });
-    }
-
-    if (action === 'history') {
-      return createJsonResponse({
-        success: true,
-        history: getUploadHistory()
+        toilets: getToiletList()
       });
     }
 
@@ -301,8 +284,7 @@ function uploadDataBatch(payload) {
   try {
     const {
       type, township, id, name, unit, user, photos,
-      existingFolderId, existingSeqNo, startIndex = 0,
-      isFinalBatch = true, totalPhotoCount, accumulatedUrls = []
+      existingFolderId, existingSeqNo, startIndex = 0
     } = payload;
 
     if (!photos || !Array.isArray(photos) || photos.length === 0) {
@@ -344,35 +326,6 @@ function uploadDataBatch(payload) {
       currentBatchUrls.push(file.getUrl());
     });
 
-    const allPhotoUrls = accumulatedUrls.concat(currentBatchUrls);
-
-    if (isFinalBatch) {
-      const lock = LockService.getScriptLock();
-      lock.waitLock(30000);
-      try {
-        const ss = SpreadsheetApp.openById(SHEET_ID);
-        let logSheet = ss.getSheetByName('巡檢紀錄');
-        const standardHeader = ['巡檢時間', '列管類型', '鄉鎮市', '編號', '公廁名稱', '權責單位', '張數', '資料夾連結', '照片網址', '日期序號', '使用者'];
-
-        if (!logSheet) {
-          logSheet = ss.insertSheet('巡檢紀錄');
-          logSheet.appendRow(standardHeader);
-        } else if (logSheet.getLastRow() === 0) {
-          logSheet.appendRow(standardHeader);
-        }
-
-        const finalCount = totalPhotoCount || allPhotoUrls.length;
-        const newRow = [
-          new Date(), type, township, id, name, unit,
-          finalCount, toiletFolder.getUrl(), allPhotoUrls.join(', '),
-          dateSeq, user
-        ];
-        logSheet.appendRow(newRow);
-      } finally {
-        lock.releaseLock();
-      }
-    }
-
     return {
       success: true,
       photoCount: photos.length,
@@ -389,50 +342,6 @@ function uploadDataBatch(payload) {
       success: false,
       message: '伺服器錯誤：' + (error && error.message ? error.message : String(error))
     };
-  }
-}
-
-function getUploadHistory() {
-  try {
-    const ss = SpreadsheetApp.openById(SHEET_ID);
-    const logSheet = ss.getSheetByName('巡檢紀錄');
-    if (!logSheet) return [];
-
-    const lastRow = logSheet.getLastRow();
-    const lastCol = logSheet.getLastColumn();
-    if (lastRow <= 1 || lastCol < 1) return [];
-
-    const header = logSheet.getRange(1, 1, 1, lastCol).getValues()[0];
-    const userColIndex = header.indexOf('使用者');
-    const seqColIndex = header.indexOf('日期序號');
-    const timeColIndex = header.indexOf('巡檢時間');
-
-    const MAX_RECORDS = 200;
-    const startRow = Math.max(2, lastRow - MAX_RECORDS + 1);
-    const numRows = lastRow - startRow + 1;
-    const records = logSheet.getRange(startRow, 1, numRows, lastCol).getValues().reverse();
-
-    return records.map(row => {
-      const seqVal = (seqColIndex >= 0 && row[seqColIndex]) ? row[seqColIndex] : '';
-      const userName = (userColIndex >= 0 && row[userColIndex]) ? row[userColIndex] : '';
-      let timeStr = '';
-      if (timeColIndex >= 0 && row[timeColIndex]) {
-        const d = new Date(row[timeColIndex]);
-        if (!isNaN(d.getTime())) {
-          timeStr = d.toISOString();
-        }
-      }
-      return {
-        no: (seqVal !== '' && seqVal != null) ? seqVal : '-',
-        code: row[3] || '',
-        name: row[4] || '',
-        user: userName,
-        time: timeStr
-      };
-    });
-  } catch (e) {
-    console.error('getUploadHistory Exception:', e);
-    return [];
   }
 }
 
