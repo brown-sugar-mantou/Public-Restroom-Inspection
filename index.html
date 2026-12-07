@@ -1621,11 +1621,64 @@
       async function pump() {
         while (cursor < items.length) {
           const i = cursor++;
-          out[i] = await compressImageOnDemand(items[i].file, 960, 0.48);
+          out[i] = await getUploadBase64(items[i]);
         }
       }
       await Promise.all(Array.from({ length: Math.min(limit, items.length) }, pump));
       return out;
+    }
+
+    // ===== 上傳版預先壓縮 =====
+    // 預覽顯示後，在背景先把照片壓成 960px 上傳版存起來；按上傳時直接取用，不必再解碼一次原圖。
+    // 優先壓「已勾選」的照片；上傳進行中只留 1 路，避免和上傳壓縮搶記憶體。沒壓好就退回即時壓縮。
+    const PRECOMP_SLOTS = 2;
+    const precompSlotActive = new Array(PRECOMP_SLOTS).fill(false);
+    const precompSleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+    function precompNeeded(it) {
+      return it.status !== 'success' && !it.precomp && !it.precompPromise && !it.precompFailed;
+    }
+    function pickNextForPrecomp() {
+      let fallback = null;
+      for (const it of photoQueue) {
+        if (!precompNeeded(it)) continue;
+        if (it.selected) return it;
+        if (!fallback) fallback = it;
+      }
+      return fallback;
+    }
+    function runPrecompOne(item) {
+      item.precompPromise = compressImageOnDemand(item.file, 960, 0.48)
+        .then(d => { item.precomp = d; return d; })
+        .catch(() => { item.precompFailed = true; return null; })
+        .then(r => { item.precompPromise = null; return r; });
+      return item.precompPromise;
+    }
+    // 上傳時取得壓縮結果：已有就直接用、正在壓就等它、都沒有才即時壓
+    function getUploadBase64(item) {
+      if (item.precomp) return Promise.resolve(item.precomp);
+      if (item.precompPromise) {
+        return item.precompPromise.then(r => r || compressImageOnDemand(item.file, 960, 0.48));
+      }
+      return compressImageOnDemand(item.file, 960, 0.48);
+    }
+    async function precompWorker(slot) {
+      try {
+        for (;;) {
+          if (isProcessingFiles || (isUploading && slot > 0)) { await precompSleep(250); continue; }
+          const it = pickNextForPrecomp();
+          if (!it) return;
+          await runPrecompOne(it);
+          await precompSleep(20);
+        }
+      } finally {
+        precompSlotActive[slot] = false;
+      }
+    }
+    function startPrecompress() {
+      for (let s = 0; s < PRECOMP_SLOTS; s++) {
+        if (!precompSlotActive[s]) { precompSlotActive[s] = true; precompWorker(s); }
+      }
     }
 
     function updateFloatingBar() {
@@ -1763,6 +1816,7 @@
       });
       c.appendChild(frag);
       updateFloatingBar();
+      startPrecompress();
     }
 
     function refreshAllIndexBadges() {
@@ -1858,6 +1912,7 @@
       const SINGLE_CALL_MAX = 6;
       const BATCH_SIZE = toUploadQueue.length <= SINGLE_CALL_MAX ? toUploadQueue.length : 3;
       const tStart = performance.now();
+      const preHit = toUploadQueue.filter(p => p.precomp).length;
       let tCompressed = 0, tFirstDone = 0;
       let srvFolderMs = 0, srvFilesMs = 0;
       let totalUploaded = 0;
@@ -1928,6 +1983,7 @@
           p.status = 'success';
           p.selected = false;
           p.uploadedTo = uploadedDataObj;
+                  p.precomp = null;
         });
         totalUploaded += firstBatch.items.length;
         syncPreviewSelectionState();
@@ -1953,7 +2009,7 @@
               progressStatusText.innerText = '雙通道高速上傳中 (' + totalUploaded + ' / ' + toUploadQueue.length + ' 張)...';
 
               const base64List = await Promise.all(
-                batch.items.map(item => compressImageOnDemand(item.file, 960, 0.48))
+                batch.items.map(item => getUploadBase64(item))
               );
 
               let retryCount = 0;
@@ -1998,6 +2054,7 @@
                   p.status = 'success';
                   p.selected = false;
                   p.uploadedTo = uploadedDataObj;
+                  p.precomp = null;
                 });
                 totalUploaded += batch.items.length;
                 syncPreviewSelectionState();
@@ -2024,7 +2081,7 @@
         if (totalUploaded > 0) {
           const tEnd = performance.now();
           const sec = (n) => (n / 1000).toFixed(1);
-          console.log(`[上傳耗時] ${selectedToilet.id} ${totalUploaded} 張：壓縮 ${sec(tCompressed - tStart)}s｜首批上傳 ${sec(tFirstDone - tCompressed)}s｜其餘 ${sec(tEnd - tFirstDone)}s｜合計 ${sec(tEnd - tStart)}s｜伺服器累計：資料夾 ${sec(srvFolderMs)}s、建檔 ${sec(srvFilesMs)}s`);
+          console.log(`[上傳耗時] ${selectedToilet.id} ${totalUploaded} 張：壓縮 ${sec(tCompressed - tStart)}s｜首批上傳 ${sec(tFirstDone - tCompressed)}s｜其餘 ${sec(tEnd - tFirstDone)}s｜合計 ${sec(tEnd - tStart)}s｜預壓縮命中 ${preHit}/${toUploadQueue.length}｜伺服器累計：資料夾 ${sec(srvFolderMs)}s、建檔 ${sec(srvFilesMs)}s`);
           showToast(`✅ ${selectedToilet.id} 上傳 ${totalUploaded} 張成功！（${sec(tEnd - tStart)} 秒）`);
           allHistory.unshift({ 
             no: sharedSeqNo || '-', 
