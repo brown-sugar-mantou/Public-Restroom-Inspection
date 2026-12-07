@@ -2,8 +2,7 @@ const SHEET_ID = '1Tm7dtdg3aPox3OW4aGWZLLi4pwkW8FYEF2ip-7XYc64';
 
 /**
  * 處理 GET 請求：
- * - 若帶有 ?action=init，回傳公廁名冊與上傳紀錄 JSON（供 GitHub Pages 前端呼叫）
- * - 若帶有 ?action=history，回傳最新上傳紀錄 JSON
+ * - 若帶有 ?action=init，回傳公廁名冊 JSON（供 GitHub Pages 前端呼叫）
  * - 若無參數，回傳原本的 HtmlService 頁面（相容舊版 GAS 網址直接開啟）
  */
 function doGet(e) {
@@ -14,8 +13,7 @@ function doGet(e) {
   if (action === 'init') {
     return createJsonResponse({
       success: true,
-      toilets: getToiletList(),
-      history: getUploadHistory()
+      toilets: getToiletList()
     });
   }
 
@@ -23,13 +21,6 @@ function doGet(e) {
     return createJsonResponse({
       success: true,
       toilets: getToiletList()
-    });
-  }
-
-  if (action === 'history') {
-    return createJsonResponse({
-      success: true,
-      history: getUploadHistory()
     });
   }
 
@@ -60,15 +51,7 @@ function doPost(e) {
     if (action === 'init') {
       return createJsonResponse({
         success: true,
-        toilets: getToiletList(),
-        history: getUploadHistory()
-      });
-    }
-
-    if (action === 'history') {
-      return createJsonResponse({
-        success: true,
-        history: getUploadHistory()
+        toilets: getToiletList()
       });
     }
 
@@ -199,110 +182,136 @@ function cleanOldProperties(props, todayKey) {
 }
 
 /**
- * 極速建立公廁資料夾與計算序號：
- * 移除耗時的 dateFolder.getFolders() 遍歷迴圈，完全採用 LockService + ScriptProperties 原生計數，
- * 將建立資料夾耗時從 5~12 秒縮短至 0.4 秒內。
+ * 在整個專案唯一的鎖內執行 fn。鎖只該用來保護「序號遞增」這類毫秒級動作，
+ * 絕不要把 Drive 建檔之類的慢操作放進來，否則多人同時上傳會排隊。
  */
-function prepareToiletFolderAndSeq(user, dateStr, dateKey, toiletName) {
+function withScriptLock(fn) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    const props = PropertiesService.getScriptProperties();
-
-    // 1. 取得或建立年度資料夾 (115年巡檢專用)
-    const yearKey = 'CACHE_YEAR_FOLDER_115';
-    let yearFolder = null;
-    const cachedYearId = props.getProperty(yearKey);
-    if (cachedYearId) {
-      try {
-        const f = DriveApp.getFolderById(cachedYearId);
-        if (f && !f.isTrashed()) yearFolder = f;
-      } catch (e) {
-        props.deleteProperty(yearKey);
-      }
-    }
-    if (!yearFolder) {
-      const root = DriveApp.getRootFolder();
-      const folders = root.getFoldersByName('115年巡檢專用');
-      const list = [];
-      while (folders.hasNext()) list.push(folders.next());
-      if (list.length > 0) {
-        list.sort((a, b) => b.getDateCreated().getTime() - a.getDateCreated().getTime());
-        yearFolder = list[0];
-      } else {
-        yearFolder = root.createFolder('115年巡檢專用');
-      }
-      props.setProperty(yearKey, yearFolder.getId());
-    }
-
-    // 2. 取得或建立當日巡檢員資料夾
-    const datePropKey = `CACHE_FOLDER_${user}_${dateKey}`;
-    let dateFolder = null;
-    const cachedDateId = props.getProperty(datePropKey);
-    if (cachedDateId) {
-      try {
-        const f = DriveApp.getFolderById(cachedDateId);
-        if (f && !f.isTrashed()) dateFolder = f;
-      } catch (e) {
-        props.deleteProperty(datePropKey);
-      }
-    }
-    if (!dateFolder) {
-      cleanOldProperties(props, dateKey);
-      const safeFolderName = sanitize(`${user}-${dateStr}巡檢照片`);
-      const folders = yearFolder.getFoldersByName(safeFolderName);
-      const list = [];
-      while (folders.hasNext()) list.push(folders.next());
-      if (list.length > 0) {
-        list.sort((a, b) => b.getDateCreated().getTime() - a.getDateCreated().getTime());
-        dateFolder = list[0];
-      } else {
-        dateFolder = yearFolder.createFolder(safeFolderName);
-      }
-      props.setProperty(datePropKey, dateFolder.getId());
-    }
-
-    // 3. 極速序號遞增（僅在當日首次無快取時才掃描一次，後續 O(1) 秒讀）
-    const seqKey = `SEQ_${user}_${dateKey}`;
-    let cachedSeq = parseInt(props.getProperty(seqKey), 10);
-
-    if (isNaN(cachedSeq) || cachedSeq < 0) {
-      let maxFromDrive = 0;
-      try {
-        const subFolders = dateFolder.getFolders();
-        while (subFolders.hasNext()) {
-          const f = subFolders.next();
-          const match = f.getName().match(/^(\d+)\./);
-          if (match) {
-            const num = parseInt(match[1], 10);
-            if (num > maxFromDrive) maxFromDrive = num;
-          }
-        }
-      } catch (e) {
-        maxFromDrive = 0;
-      }
-      cachedSeq = maxFromDrive;
-    }
-
-    const dateSeq = cachedSeq + 1;
-    props.setProperty(seqKey, String(dateSeq));
-
-    const safeToiletName = sanitize(toiletName || '未命名公廁');
-    const toiletFolderName = `${String(dateSeq).padStart(2, '0')}.${safeToiletName}`;
-    const toiletFolder = dateFolder.createFolder(toiletFolderName);
-
-    return { toiletFolder, dateSeq };
+    return fn();
   } finally {
     lock.releaseLock();
   }
 }
 
+/** 取得或建立年度資料夾 (115年巡檢專用)，優先使用快取的資料夾 ID */
+function getYearFolder(props) {
+  const yearKey = 'CACHE_YEAR_FOLDER_115';
+  const cachedYearId = props.getProperty(yearKey);
+  if (cachedYearId) {
+    try {
+      const f = DriveApp.getFolderById(cachedYearId);
+      if (f && !f.isTrashed()) return f;
+    } catch (e) {
+      props.deleteProperty(yearKey);
+    }
+  }
+  const root = DriveApp.getRootFolder();
+  const folders = root.getFoldersByName('115年巡檢專用');
+  const list = [];
+  while (folders.hasNext()) list.push(folders.next());
+  let yearFolder;
+  if (list.length > 0) {
+    list.sort((a, b) => b.getDateCreated().getTime() - a.getDateCreated().getTime());
+    yearFolder = list[0];
+  } else {
+    yearFolder = root.createFolder('115年巡檢專用');
+  }
+  props.setProperty(yearKey, yearFolder.getId());
+  return yearFolder;
+}
+
+/** 取得或建立「巡檢員-日期巡檢照片」資料夾（每人每天只會走到一次，需在鎖內呼叫避免重複建立） */
+function findOrCreateDateFolder(props, user, dateStr, dateKey) {
+  cleanOldProperties(props, dateKey);
+  const yearFolder = getYearFolder(props);
+  const safeFolderName = sanitize(`${user}-${dateStr}巡檢照片`);
+  const folders = yearFolder.getFoldersByName(safeFolderName);
+  const list = [];
+  while (folders.hasNext()) list.push(folders.next());
+  let dateFolder;
+  if (list.length > 0) {
+    list.sort((a, b) => b.getDateCreated().getTime() - a.getDateCreated().getTime());
+    dateFolder = list[0];
+  } else {
+    dateFolder = yearFolder.createFolder(safeFolderName);
+  }
+  props.setProperty(`CACHE_FOLDER_${user}_${dateKey}`, dateFolder.getId());
+  return dateFolder;
+}
+
+/** 掃描日期資料夾內最大的「NN.」序號（僅在當日首次沒有快取時使用） */
+function scanMaxSeq(dateFolder) {
+  let maxFromDrive = 0;
+  try {
+    const subFolders = dateFolder.getFolders();
+    while (subFolders.hasNext()) {
+      const match = subFolders.next().getName().match(/^(\d+)\./);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (num > maxFromDrive) maxFromDrive = num;
+      }
+    }
+  } catch (e) {
+    maxFromDrive = 0;
+  }
+  return maxFromDrive;
+}
+
+/**
+ * 建立公廁資料夾並取得序號：
+ * 階段 1（短暫上鎖）：只做 ScriptProperties 的讀寫與序號遞增，保證序號唯一。
+ * 階段 2（不上鎖）：確認日期資料夾還在後建立公廁資料夾，Drive 慢操作不再擋住其他人。
+ * 日期資料夾的快取 ID 失效（被刪除或丟進垃圾桶）時，會上鎖重建一次，序號沿用。
+ */
+function prepareToiletFolderAndSeq(user, dateStr, dateKey, toiletName) {
+  const props = PropertiesService.getScriptProperties();
+  const datePropKey = `CACHE_FOLDER_${user}_${dateKey}`;
+  const seqKey = `SEQ_${user}_${dateKey}`;
+
+  let dateSeq = 0;
+  let dateFolderId = null;
+  withScriptLock(() => {
+    dateFolderId = props.getProperty(datePropKey);
+    if (!dateFolderId) {
+      dateFolderId = findOrCreateDateFolder(props, user, dateStr, dateKey).getId();
+    }
+    let cachedSeq = parseInt(props.getProperty(seqKey), 10);
+    if (isNaN(cachedSeq) || cachedSeq < 0) {
+      cachedSeq = scanMaxSeq(DriveApp.getFolderById(dateFolderId));
+    }
+    dateSeq = cachedSeq + 1;
+    props.setProperty(seqKey, String(dateSeq));
+  });
+
+  let dateFolder = null;
+  try {
+    const f = DriveApp.getFolderById(dateFolderId);
+    if (f && !f.isTrashed()) dateFolder = f;
+  } catch (e) {
+    dateFolder = null;
+  }
+  if (!dateFolder) {
+    withScriptLock(() => {
+      props.deleteProperty(datePropKey);
+      dateFolder = findOrCreateDateFolder(props, user, dateStr, dateKey);
+    });
+  }
+
+  const safeToiletName = sanitize(toiletName || '未命名公廁');
+  const toiletFolderName = `${String(dateSeq).padStart(2, '0')}.${safeToiletName}`;
+  const toiletFolder = dateFolder.createFolder(toiletFolderName);
+
+  return { toiletFolder, dateSeq };
+}
+
 function uploadDataBatch(payload) {
   try {
+    const tStart = Date.now();
     const {
       type, township, id, name, unit, user, photos,
-      existingFolderId, existingSeqNo, startIndex = 0,
-      isFinalBatch = true, totalPhotoCount, accumulatedUrls = []
+      existingFolderId, existingSeqNo, startIndex = 0
     } = payload;
 
     if (!photos || !Array.isArray(photos) || photos.length === 0) {
@@ -329,8 +338,8 @@ function uploadDataBatch(payload) {
       toiletFolder = prepared.toiletFolder;
       dateSeq = prepared.dateSeq;
     }
+    const tFolderDone = Date.now();
 
-    const currentBatchUrls = [];
     photos.forEach((b64, idx) => {
       if (!b64) return;
       const cleanBase64 = b64.includes('base64,') ? b64.split('base64,')[1] : b64;
@@ -340,38 +349,9 @@ function uploadDataBatch(payload) {
         'image/jpeg',
         `${String(fileSeq).padStart(2, '0')}.jpg`
       );
-      const file = toiletFolder.createFile(blob);
-      currentBatchUrls.push(file.getUrl());
+      toiletFolder.createFile(blob);
     });
-
-    const allPhotoUrls = accumulatedUrls.concat(currentBatchUrls);
-
-    if (isFinalBatch) {
-      const lock = LockService.getScriptLock();
-      lock.waitLock(30000);
-      try {
-        const ss = SpreadsheetApp.openById(SHEET_ID);
-        let logSheet = ss.getSheetByName('巡檢紀錄');
-        const standardHeader = ['巡檢時間', '列管類型', '鄉鎮市', '編號', '公廁名稱', '權責單位', '張數', '資料夾連結', '照片網址', '日期序號', '使用者'];
-
-        if (!logSheet) {
-          logSheet = ss.insertSheet('巡檢紀錄');
-          logSheet.appendRow(standardHeader);
-        } else if (logSheet.getLastRow() === 0) {
-          logSheet.appendRow(standardHeader);
-        }
-
-        const finalCount = totalPhotoCount || allPhotoUrls.length;
-        const newRow = [
-          new Date(), type, township, id, name, unit,
-          finalCount, toiletFolder.getUrl(), allPhotoUrls.join(', '),
-          dateSeq, user
-        ];
-        logSheet.appendRow(newRow);
-      } finally {
-        lock.releaseLock();
-      }
-    }
+    const tEnd = Date.now();
 
     return {
       success: true,
@@ -379,9 +359,10 @@ function uploadDataBatch(payload) {
       seqNo: dateSeq,
       folderId: toiletFolder.getId(),
       folderUrl: toiletFolder.getUrl(),
-      photoUrls: currentBatchUrls,
       name: name,
-      code: id
+      code: id,
+      // 伺服器端耗時（毫秒），供前端 console 判斷哪一段最慢
+      timing: { folderMs: tFolderDone - tStart, filesMs: tEnd - tFolderDone, photos: photos.length }
     };
   } catch (error) {
     console.error('Upload Error:', error);
@@ -389,50 +370,6 @@ function uploadDataBatch(payload) {
       success: false,
       message: '伺服器錯誤：' + (error && error.message ? error.message : String(error))
     };
-  }
-}
-
-function getUploadHistory() {
-  try {
-    const ss = SpreadsheetApp.openById(SHEET_ID);
-    const logSheet = ss.getSheetByName('巡檢紀錄');
-    if (!logSheet) return [];
-
-    const lastRow = logSheet.getLastRow();
-    const lastCol = logSheet.getLastColumn();
-    if (lastRow <= 1 || lastCol < 1) return [];
-
-    const header = logSheet.getRange(1, 1, 1, lastCol).getValues()[0];
-    const userColIndex = header.indexOf('使用者');
-    const seqColIndex = header.indexOf('日期序號');
-    const timeColIndex = header.indexOf('巡檢時間');
-
-    const MAX_RECORDS = 200;
-    const startRow = Math.max(2, lastRow - MAX_RECORDS + 1);
-    const numRows = lastRow - startRow + 1;
-    const records = logSheet.getRange(startRow, 1, numRows, lastCol).getValues().reverse();
-
-    return records.map(row => {
-      const seqVal = (seqColIndex >= 0 && row[seqColIndex]) ? row[seqColIndex] : '';
-      const userName = (userColIndex >= 0 && row[userColIndex]) ? row[userColIndex] : '';
-      let timeStr = '';
-      if (timeColIndex >= 0 && row[timeColIndex]) {
-        const d = new Date(row[timeColIndex]);
-        if (!isNaN(d.getTime())) {
-          timeStr = d.toISOString();
-        }
-      }
-      return {
-        no: (seqVal !== '' && seqVal != null) ? seqVal : '-',
-        code: row[3] || '',
-        name: row[4] || '',
-        user: userName,
-        time: timeStr
-      };
-    });
-  } catch (e) {
-    console.error('getUploadHistory Exception:', e);
-    return [];
   }
 }
 

@@ -390,7 +390,7 @@
 
     .floating-upload-bar {
       position: fixed;
-      bottom: 84px;
+      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
       left: 50%;
       transform: translateX(-50%) translateY(160px);
       width: calc(100% - 28px);
@@ -535,58 +535,6 @@
       color: white; display: flex; align-items: center; justify-content: center; font-size: 28px; cursor: pointer;
     }
 
-    .filter-scroll-wrapper { margin-top: 8px; margin-bottom: 14px; overflow-x: auto; scrollbar-width: none; }
-    .filter-scroll-wrapper::-webkit-scrollbar { display: none; }
-    .filter-bar { display: flex; gap: 10px; padding-bottom: 6px; padding-left: 2px; }
-    .filter-chip {
-      padding: 9px 18px; border-radius: 16px; background-color: var(--bg-surface);
-      font-size: 15px; font-weight: 800; border: 2.5px solid var(--border-card);
-      cursor: pointer; color: var(--text-muted); white-space: nowrap;
-      box-shadow: 0 4px 0 var(--border-subtle);
-    }
-    .filter-chip:active { transform: translateY(2px); }
-    .filter-chip.active {
-      background: linear-gradient(180deg, #38BDF8 0%, #0284C7 100%);
-      color: #FFFFFF; border-color: #0369A1; box-shadow: 0 4px 0 #075985;
-    }
-
-    #historyListContainer { display: flex; flex-direction: column; gap: 12px; }
-    .history-card {
-      background-color: var(--bg-surface);
-      border: 3px solid var(--border-card); border-radius: 22px; padding: 16px 18px;
-      display: flex; justify-content: space-between; align-items: center;
-      position: relative; overflow: hidden; box-shadow: 0 5px 0 var(--border-subtle);
-    }
-    .history-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: linear-gradient(180deg, #FBBF24, #38BDF8); }
-    .hist-left { display: flex; align-items: center; gap: 14px; }
-    .hist-badge {
-      width: 44px; height: 44px; border-radius: 14px; background-color: #0F172A;
-      border: 2px solid #0284C7; color: #38BDF8; display: flex; align-items: center; justify-content: center;
-      font-weight: 900; font-size: 18px; flex-shrink: 0;
-    }
-    .hist-info { display: flex; flex-direction: column; gap: 4px; }
-    .hist-name { font-size: 17px; font-weight: 800; color: #FFFFFF; }
-    .hist-code { font-size: 13px; color: #94A3B8; font-weight: 700; display: flex; align-items: center; gap: 4px; }
-    .hist-right { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
-    
-    .hist-user-chip {
-      font-size: 13px; color: #FFFFFF; font-weight: 800; background-color: #0F172A; 
-      padding: 6px 12px; border-radius: 12px; display: flex; align-items: center; gap: 6px; border: 2px solid var(--border-card);
-    }
-    .hist-user-avatar { width: 22px; height: 22px; border-radius: 50%; background-color: var(--cartoon-amber); color: #78350F; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900; }
-
-    /* 底部導覽列：深藍風格 */
-    .tab-bar {
-      position: fixed; bottom: 0; left: 0; right: 0; 
-      background-color: var(--bg-surface);
-      border-top: 3px solid var(--border-card); display: flex; justify-content: space-around;
-      padding: 10px 0 calc(14px + env(safe-area-inset-bottom, 4px)); z-index: 1000;
-    }
-    .tab-item { display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--text-muted); cursor: pointer; width: 70px; }
-    .tab-item.active { color: #38BDF8; }
-    .tab-icon { font-size: 26px; }
-    .tab-text { font-size: 12px; font-weight: 900; }
-
     .bottom-sheet-overlay { position: fixed; inset: 0; background-color: rgba(0, 0, 0, 0.7); z-index: 2000; display: flex; align-items: flex-end; opacity: 0; transition: opacity 0.2s; }
     .bottom-sheet {
       background-color: var(--bg-surface);
@@ -641,10 +589,6 @@
       opacity: 1;
       pointer-events: auto;
     }
-
-    .skeleton-card { display: flex; gap: 16px; padding: 18px; border: 3px solid var(--border-subtle); background-color: var(--bg-surface); border-radius: 20px; margin-bottom: 12px; }
-    .skeleton-badge { width: 44px; height: 44px; border-radius: 14px; background-color: #0F172A; }
-    .skeleton-line { height: 16px; border-radius: 6px; background-color: #0F172A; margin-bottom: 8px; }
 
     #globalLoader {
       position: fixed; inset: 0; background-color: rgba(11, 19, 43, 0.88);
@@ -794,38 +738,6 @@
       </div>
     </div>
 
-    <div class="container hidden" id="page-history">
-      <div class="filter-scroll-wrapper">
-        <div class="filter-bar" id="filterBar">
-          <span class="filter-chip active" data-filter="currentUser">我的紀錄</span>
-          <span class="filter-chip" data-filter="all">全部紀錄</span>
-          <span class="filter-chip" data-filter="重點公廁">重點</span>
-          <span class="filter-chip" data-filter="優等公廁">優等</span>
-        </div>
-      </div>
-      
-      <div id="historyListContainer">
-        <div id="historyBody">
-          <div class="skeleton-card"><div class="skeleton-badge"></div><div style="flex:1"><div class="skeleton-line" style="width: 60%;"></div><div class="skeleton-line" style="width: 40%; height:14px;"></div></div></div>
-          <div class="skeleton-card"><div class="skeleton-badge"></div><div style="flex:1"><div class="skeleton-line" style="width: 50%;"></div><div class="skeleton-line" style="width: 30%; height:14px;"></div></div></div>
-        </div>
-        <div class="empty-state hidden" id="historyEmpty" style="background-color: var(--bg-surface); border-radius: 22px; border: 3px solid var(--border-card); margin-top: 16px;">
-          <i class="material-icons">history</i>
-          <p style="font-weight: 800; font-size: 17px; color: #FFFFFF;">尚無符合的巡檢紀錄</p>
-        </div>
-      </div>
-    </div>
-
-    <div class="tab-bar">
-      <div class="tab-item active" data-page="upload" onclick="switchPage('upload', '公廁上傳')">
-        <i class="material-icons tab-icon">add_box</i>
-        <span class="tab-text">巡檢上傳</span>
-      </div>
-      <div class="tab-item" data-page="history" onclick="switchPage('history', '巡檢紀錄')">
-        <i class="material-icons tab-icon">stacks</i>
-        <span class="tab-text">團隊紀錄</span>
-      </div>
-    </div>
   </div>
 
   <div id="floatingUploadBar" class="floating-upload-bar">
@@ -893,7 +805,7 @@
     };
 
     let allData = [], photoQueue = [], selectedToilet = null, currentSheetType = '', selectedType = '重點公廁';
-    let allHistory = [], currentFilter = 'currentUser', currentGroupRows = [], isDataLoaded = false;
+    let allHistory = [], currentGroupRows = [], isDataLoaded = false;
     let toastTimer = null;
     let isUploading = false, cancelRequested = false;
     let isProcessingFiles = false;
@@ -947,6 +859,22 @@
       return getLocalDateStr(timeStr) === todayLocalStr;
     }
 
+    // 本機「今日已完成」紀錄：只存在這支手機，不再讀寫試算表
+    const LOCAL_DONE_KEY = 'toilet_done_local_v1';
+    function loadLocalDone() {
+      try {
+        const arr = JSON.parse(safeStorage.getItem(LOCAL_DONE_KEY) || '[]');
+        const today = getLocalDateStr();
+        allHistory = Array.isArray(arr) ? arr.filter(h => h && isRecordToday(h.time, today)) : [];
+      } catch (e) { allHistory = []; }
+      try { if (window.localStorage) window.localStorage.removeItem('toilet_history_cache_v2'); } catch (e) {}
+    }
+    function saveLocalDone() {
+      const today = getLocalDateStr();
+      allHistory = allHistory.filter(h => isRecordToday(h.time, today));
+      try { safeStorage.setItem(LOCAL_DONE_KEY, JSON.stringify(allHistory)); } catch (e) {}
+    }
+
     const isGAS = typeof google !== 'undefined' && typeof google.script !== 'undefined';
     const welcomeInput = document.getElementById('welcomeNameInput');
     
@@ -966,14 +894,8 @@
         return new Promise((resolve, reject) => {
           if (action === 'init') {
             google.script.run.withSuccessHandler(toilets => {
-              google.script.run.withSuccessHandler(history => {
-                resolve({ success: true, toilets: toilets || [], history: history || [] });
-              }).withFailureHandler(reject).getUploadHistory();
+                resolve({ success: true, toilets: toilets || [] });
             }).withFailureHandler(reject).getToiletList();
-          } else if (action === 'history') {
-            google.script.run.withSuccessHandler(history => {
-              resolve({ success: true, history: history || [] });
-            }).withFailureHandler(reject).getUploadHistory();
           } else if (action === 'uploadDataBatch') {
             google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).uploadDataBatch(payload);
           } else {
@@ -982,7 +904,7 @@
         });
       }
 
-      if (action === 'init' || action === 'history') {
+      if (action === 'init') {
         const sep = GAS_EXEC_URL.includes('?') ? '&' : '?';
         const res = await fetch(`${GAS_EXEC_URL}${sep}action=${action}&_t=${Date.now()}`, {
           method: 'GET',
@@ -1001,6 +923,8 @@
     }
 
     window.addEventListener('load', () => {
+      loadLocalDone();
+
       try {
         if ('serviceWorker' in navigator) {
           navigator.serviceWorker.getRegistrations().then(regs => {
@@ -1012,7 +936,6 @@
       // 1. 優先從本地快取秒讀名冊
       try {
         const cachedToilets = safeStorage.getItem('toilet_master_cache_v2');
-        const cachedHist = safeStorage.getItem('toilet_history_cache_v2');
         if (cachedToilets) {
           const parsed = JSON.parse(cachedToilets);
           if (Array.isArray(parsed) && parsed.length > 0) {
@@ -1022,10 +945,6 @@
             updateMasterCountBadge();
             autoSelectDefault();
           }
-        }
-        if (cachedHist) {
-          const parsedH = JSON.parse(cachedHist);
-          if (Array.isArray(parsedH)) allHistory = parsedH;
         }
       } catch (e) {}
 
@@ -1041,9 +960,6 @@
           ['列管公廁', '中寮鄉', 'M080000012', '中寮鄉公所1F-男廁', '中寮鄉公所'],
           ['列管公廁', '中寮鄉', 'M080000030', '中寮鄉公所1F-無障礙廁所', '中寮鄉公所']
         ];
-        allHistory = [
-          { no: 1, code: 'M010000001', name: '南投市中山公園女廁', user: savedUser || '巡檢員', time: new Date().toISOString() }
-        ];
         isDataLoaded = true;
         allData.forEach(r => parseToiletName(r[3]));
         updateMasterCountBadge();
@@ -1056,17 +972,6 @@
     window.addEventListener('focus', () => {
       if (isPickerAwaiting && !isProcessingFiles) {
         showGlobalLoadingImmediate("正在從相簿接收照片，請稍候...");
-      }
-    });
-
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        if (isPickerAwaiting && !isProcessingFiles) {
-          showGlobalLoadingImmediate("正在從相簿接收照片，請稍候...");
-        }
-        if (isDataLoaded && !isUploading) {
-          refreshHistoryFromSheet();
-        }
       }
     });
 
@@ -1106,17 +1011,6 @@
             try { safeStorage.setItem('toilet_master_cache_v2', JSON.stringify(allData)); } catch (e) {}
             if (!hadDataBefore || !selectedToilet) autoSelectDefault();
           }
-          if (Array.isArray(res.history)) {
-            allHistory = res.history;
-            try { safeStorage.setItem('toilet_history_cache_v2', JSON.stringify(allHistory)); } catch (e) {}
-            if (document.getElementById('app-main').style.display !== 'none') {
-              renderHistory(allHistory);
-              if (currentGroupRows.length > 0 && selectedToilet) {
-                const activeRow = currentGroupRows.find(r => r[2] === selectedToilet.id) || currentGroupRows[0];
-                renderSubTasks(activeRow);
-              }
-            }
-          }
           const btn = document.getElementById('enterBtn');
           if (btn.disabled) {
             btn.disabled = false;
@@ -1132,23 +1026,6 @@
           enterApp();
         }
       }
-    }
-
-    async function refreshHistoryFromSheet() {
-      try {
-        const res = await callBackend('history');
-        if (res && res.success && Array.isArray(res.history)) {
-          allHistory = res.history;
-          try { safeStorage.setItem('toilet_history_cache_v2', JSON.stringify(allHistory)); } catch (e) {}
-          if (!document.getElementById('page-history').classList.contains('hidden')) {
-            renderHistory(allHistory);
-          }
-          if (currentGroupRows.length > 0 && selectedToilet) {
-            const activeRow = currentGroupRows.find(r => r[2] === selectedToilet.id) || currentGroupRows[0];
-            renderSubTasks(activeRow);
-          }
-        }
-      } catch (e) {}
     }
 
     function getUserName() { return welcomeInput.value.trim(); }
@@ -1168,7 +1045,6 @@
         welcomeScreen.style.display = 'none';
         appMain.style.display = 'block';
         appMain.style.opacity = '1';
-        renderHistory(allHistory);
       }, 200);
     }
 
@@ -1178,7 +1054,6 @@
         welcomeInput.value = newName.trim();
         safeStorage.setItem('toilet_user_name', newName.trim());
         updateAvatar();
-        renderHistory(allHistory);
         showToast('名字已更新');
       }
     }
@@ -1195,17 +1070,6 @@
       
       toast.classList.add('show');
       toastTimer = setTimeout(() => toast.classList.remove('show'), 2500);
-    }
-
-    function switchPage(pageId, title) {
-      document.getElementById('page-upload').classList.add('hidden');
-      document.getElementById('page-history').classList.add('hidden');
-      document.getElementById('page-' + pageId).classList.remove('hidden');
-      document.getElementById('pageTitle').innerText = title;
-      document.querySelectorAll('.tab-item').forEach(el => el.classList.remove('active'));
-      document.querySelector(`.tab-item[data-page="${pageId}"]`).classList.add('active');
-
-      if (pageId === 'history') refreshHistoryFromSheet();
     }
 
     document.getElementById('typeSegmented').addEventListener('click', e => {
@@ -1730,6 +1594,73 @@
       });
     }
 
+    // 以「最多同時 N 張」壓縮並保持順序，避免一次解碼太多張原圖造成 iPhone 記憶體暴增
+    async function compressItemsLimited(items, limit = 3) {
+      const out = new Array(items.length);
+      let cursor = 0;
+      async function pump() {
+        while (cursor < items.length) {
+          const i = cursor++;
+          out[i] = await getUploadBase64(items[i]);
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(limit, items.length) }, pump));
+      return out;
+    }
+
+    // ===== 上傳版預先壓縮 =====
+    // 預覽顯示後，在背景先把照片壓成 960px 上傳版存起來；按上傳時直接取用，不必再解碼一次原圖。
+    // 優先壓「已勾選」的照片；上傳進行中只留 1 路，避免和上傳壓縮搶記憶體。沒壓好就退回即時壓縮。
+    const PRECOMP_SLOTS = 2;
+    const precompSlotActive = new Array(PRECOMP_SLOTS).fill(false);
+    const precompSleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+    function precompNeeded(it) {
+      return it.status !== 'success' && !it.precomp && !it.precompPromise && !it.precompFailed;
+    }
+    function pickNextForPrecomp() {
+      let fallback = null;
+      for (const it of photoQueue) {
+        if (!precompNeeded(it)) continue;
+        if (it.selected) return it;
+        if (!fallback) fallback = it;
+      }
+      return fallback;
+    }
+    function runPrecompOne(item) {
+      item.precompPromise = compressImageOnDemand(item.file, 960, 0.48)
+        .then(d => { item.precomp = d; return d; })
+        .catch(() => { item.precompFailed = true; return null; })
+        .then(r => { item.precompPromise = null; return r; });
+      return item.precompPromise;
+    }
+    // 上傳時取得壓縮結果：已有就直接用、正在壓就等它、都沒有才即時壓
+    function getUploadBase64(item) {
+      if (item.precomp) return Promise.resolve(item.precomp);
+      if (item.precompPromise) {
+        return item.precompPromise.then(r => r || compressImageOnDemand(item.file, 960, 0.48));
+      }
+      return compressImageOnDemand(item.file, 960, 0.48);
+    }
+    async function precompWorker(slot) {
+      try {
+        for (;;) {
+          if (isProcessingFiles || (isUploading && slot > 0)) { await precompSleep(250); continue; }
+          const it = pickNextForPrecomp();
+          if (!it) return;
+          await runPrecompOne(it);
+          await precompSleep(20);
+        }
+      } finally {
+        precompSlotActive[slot] = false;
+      }
+    }
+    function startPrecompress() {
+      for (let s = 0; s < PRECOMP_SLOTS; s++) {
+        if (!precompSlotActive[s]) { precompSlotActive[s] = true; precompWorker(s); }
+      }
+    }
+
     function updateFloatingBar() {
       const pendingPhotos = photoQueue.filter(p => p.status !== 'success');
       const uploadedPhotos = photoQueue.filter(p => p.status === 'success');
@@ -1865,6 +1796,7 @@
       });
       c.appendChild(frag);
       updateFloatingBar();
+      startPrecompress();
     }
 
     function refreshAllIndexBadges() {
@@ -1956,7 +1888,13 @@
       progressBarFill.style.width = '0%';
       progressPercentText.innerText = '0%';
 
-      const BATCH_SIZE = 3;
+      // 一般一間 5～6 張：一次請求送完，省掉第二次網路來回；超過 6 張才維持原本 3 張一批
+      const SINGLE_CALL_MAX = 6;
+      const BATCH_SIZE = toUploadQueue.length <= SINGLE_CALL_MAX ? toUploadQueue.length : 3;
+      const tStart = performance.now();
+      const preHit = toUploadQueue.filter(p => p.precomp).length;
+      let tCompressed = 0, tFirstDone = 0;
+      let srvFolderMs = 0, srvFilesMs = 0;
       let totalUploaded = 0;
       let sharedSeqNo = null;
       let sharedFolderId = null;
@@ -1989,9 +1927,8 @@
         progressStatusText.innerText = '正在建立公廁資料夾與處理首批照片...';
         
         const firstBatch = batches[0];
-        const firstBase64List = await Promise.all(
-          firstBatch.items.map(item => compressImageOnDemand(item.file, 960, 0.48))
-        );
+        const firstBase64List = await compressItemsLimited(firstBatch.items, 3);
+        tCompressed = performance.now();
 
         const firstRes = await callBackend('uploadDataBatch', {
           type: selectedToilet.type,
@@ -2013,6 +1950,8 @@
           throw new Error(firstRes ? firstRes.message : '首批建立資料夾失敗');
         }
 
+        tFirstDone = performance.now();
+        if (firstRes.timing) { srvFolderMs += firstRes.timing.folderMs || 0; srvFilesMs += firstRes.timing.filesMs || 0; }
         sharedFolderId = firstRes.folderId;
         sharedFolderUrl = firstRes.folderUrl;
         sharedSeqNo = firstRes.seqNo;
@@ -2024,6 +1963,7 @@
           p.status = 'success';
           p.selected = false;
           p.uploadedTo = uploadedDataObj;
+                  p.precomp = null;
         });
         totalUploaded += firstBatch.items.length;
         syncPreviewSelectionState();
@@ -2049,7 +1989,7 @@
               progressStatusText.innerText = '雙通道高速上傳中 (' + totalUploaded + ' / ' + toUploadQueue.length + ' 張)...';
 
               const base64List = await Promise.all(
-                batch.items.map(item => compressImageOnDemand(item.file, 960, 0.48))
+                batch.items.map(item => getUploadBase64(item))
               );
 
               let retryCount = 0;
@@ -2075,6 +2015,7 @@
 
                   if (bRes && bRes.success) {
                     batchOk = true;
+                    if (bRes.timing) { srvFolderMs += bRes.timing.folderMs || 0; srvFilesMs += bRes.timing.filesMs || 0; }
                     if (Array.isArray(bRes.photoUrls)) {
                       accumulatedUrls = accumulatedUrls.concat(bRes.photoUrls);
                     }
@@ -2093,6 +2034,7 @@
                   p.status = 'success';
                   p.selected = false;
                   p.uploadedTo = uploadedDataObj;
+                  p.precomp = null;
                 });
                 totalUploaded += batch.items.length;
                 syncPreviewSelectionState();
@@ -2114,29 +2056,13 @@
           }
           await Promise.all(workers);
 
-          // =================================================================
-          // 第三步：一次性寫入試算表記錄 (單次寫入僅需 0.5 秒)
-          // =================================================================
-          if (!hasError && totalUploaded > 0 && !cancelRequested) {
-            btnText.innerText = '寫入巡檢紀錄...';
-            progressStatusText.innerText = '正在寫入試算表...';
-            await callBackend('recordLog', {
-              type: selectedToilet.type,
-              township: selectedToilet.township,
-              id: selectedToilet.id,
-              name: selectedToilet.name,
-              unit: selectedToilet.unit,
-              user: user,
-              totalPhotoCount: totalUploaded,
-              folderUrl: sharedFolderUrl,
-              allPhotoUrls: accumulatedUrls,
-              dateSeq: sharedSeqNo
-            });
-          }
         }
 
         if (totalUploaded > 0) {
-          showToast(`✅ ${selectedToilet.id} 上傳 ${totalUploaded} 張成功！`);
+          const tEnd = performance.now();
+          const sec = (n) => (n / 1000).toFixed(1);
+          console.log(`[上傳耗時] ${selectedToilet.id} ${totalUploaded} 張：壓縮 ${sec(tCompressed - tStart)}s｜首批上傳 ${sec(tFirstDone - tCompressed)}s｜其餘 ${sec(tEnd - tFirstDone)}s｜合計 ${sec(tEnd - tStart)}s｜預壓縮命中 ${preHit}/${toUploadQueue.length}｜伺服器累計：資料夾 ${sec(srvFolderMs)}s、建檔 ${sec(srvFilesMs)}s`);
+          showToast(`✅ ${selectedToilet.id} 上傳 ${totalUploaded} 張成功！（${sec(tEnd - tStart)} 秒）`);
           allHistory.unshift({ 
             no: sharedSeqNo || '-', 
             code: selectedToilet.id, 
@@ -2144,7 +2070,7 @@
             user: user, 
             time: new Date().toISOString() 
           });
-          try { safeStorage.setItem('toilet_history_cache_v2', JSON.stringify(allHistory)); } catch (e) {}
+          saveLocalDone();
           checkGroupCompletion();
         }
 
@@ -2186,51 +2112,6 @@
         }
       }
     }
-
-    function renderHistory(data) {
-      const tbody = document.getElementById('historyBody');
-      const empty = document.getElementById('historyEmpty');
-      document.querySelectorAll('.skeleton-card').forEach(el => el.remove());
-      const currentUser = getUserName();
-      let filtered = currentFilter === 'currentUser' ? data.filter(item => item.user === currentUser) : data;
-      if (currentFilter !== 'all' && currentFilter !== 'currentUser') {
-        filtered = filtered.filter(item => { 
-          const m = allData.find(r => r[3] === item.name); 
-          return m && m[0] === currentFilter; 
-        });
-      }
-
-      if (!filtered.length) { 
-        tbody.innerHTML = ''; 
-        empty.classList.remove('hidden'); 
-        return; 
-      }
-      empty.classList.add('hidden');
-      
-      tbody.innerHTML = filtered.map(r => `
-        <div class="history-card">
-          <div class="hist-left">
-            <div class="hist-badge">${r.no}</div>
-            <div class="hist-info">
-              <div class="hist-name">${r.name}</div>
-              <div class="hist-code"><i class="material-icons" style="font-size:16px;">tag</i>${r.code}</div>
-            </div>
-          </div>
-          <div class="hist-right">
-            <span class="hist-user-chip"><div class="hist-user-avatar">${(r.user||'測').charAt(0)}</div>${r.user||''}</span>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    document.getElementById('filterBar').addEventListener('click', e => {
-      if (e.target.classList.contains('filter-chip')) {
-        document.querySelectorAll('.filter-chip').forEach(el => el.classList.remove('active'));
-        e.target.classList.add('active');
-        currentFilter = e.target.dataset.filter;
-        renderHistory(allHistory);
-      }
-    });
 
   </script>
 </body>
