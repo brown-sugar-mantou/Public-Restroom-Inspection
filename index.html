@@ -1859,6 +1859,7 @@
       const BATCH_SIZE = toUploadQueue.length <= SINGLE_CALL_MAX ? toUploadQueue.length : 3;
       const tStart = performance.now();
       let tCompressed = 0, tFirstDone = 0;
+      let srvFolderMs = 0, srvFilesMs = 0;
       let totalUploaded = 0;
       let sharedSeqNo = null;
       let sharedFolderId = null;
@@ -1915,6 +1916,7 @@
         }
 
         tFirstDone = performance.now();
+        if (firstRes.timing) { srvFolderMs += firstRes.timing.folderMs || 0; srvFilesMs += firstRes.timing.filesMs || 0; }
         sharedFolderId = firstRes.folderId;
         sharedFolderUrl = firstRes.folderUrl;
         sharedSeqNo = firstRes.seqNo;
@@ -1977,6 +1979,7 @@
 
                   if (bRes && bRes.success) {
                     batchOk = true;
+                    if (bRes.timing) { srvFolderMs += bRes.timing.folderMs || 0; srvFilesMs += bRes.timing.filesMs || 0; }
                     if (Array.isArray(bRes.photoUrls)) {
                       accumulatedUrls = accumulatedUrls.concat(bRes.photoUrls);
                     }
@@ -2021,7 +2024,7 @@
         if (totalUploaded > 0) {
           const tEnd = performance.now();
           const sec = (n) => (n / 1000).toFixed(1);
-          console.log(`[上傳耗時] ${selectedToilet.id} ${totalUploaded} 張：壓縮 ${sec(tCompressed - tStart)}s｜首批上傳 ${sec(tFirstDone - tCompressed)}s｜其餘 ${sec(tEnd - tFirstDone)}s｜合計 ${sec(tEnd - tStart)}s`);
+          console.log(`[上傳耗時] ${selectedToilet.id} ${totalUploaded} 張：壓縮 ${sec(tCompressed - tStart)}s｜首批上傳 ${sec(tFirstDone - tCompressed)}s｜其餘 ${sec(tEnd - tFirstDone)}s｜合計 ${sec(tEnd - tStart)}s｜伺服器累計：資料夾 ${sec(srvFolderMs)}s、建檔 ${sec(srvFilesMs)}s`);
           showToast(`✅ ${selectedToilet.id} 上傳 ${totalUploaded} 張成功！（${sec(tEnd - tStart)} 秒）`);
           allHistory.unshift({ 
             no: sharedSeqNo || '-', 
