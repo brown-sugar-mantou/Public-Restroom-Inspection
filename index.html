@@ -1614,6 +1614,20 @@
       });
     }
 
+    // 以「最多同時 N 張」壓縮並保持順序，避免一次解碼太多張原圖造成 iPhone 記憶體暴增
+    async function compressItemsLimited(items, limit = 3) {
+      const out = new Array(items.length);
+      let cursor = 0;
+      async function pump() {
+        while (cursor < items.length) {
+          const i = cursor++;
+          out[i] = await compressImageOnDemand(items[i].file, 960, 0.48);
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(limit, items.length) }, pump));
+      return out;
+    }
+
     function updateFloatingBar() {
       const pendingPhotos = photoQueue.filter(p => p.status !== 'success');
       const uploadedPhotos = photoQueue.filter(p => p.status === 'success');
@@ -1840,7 +1854,11 @@
       progressBarFill.style.width = '0%';
       progressPercentText.innerText = '0%';
 
-      const BATCH_SIZE = 3;
+      // 一般一間 5～6 張：一次請求送完，省掉第二次網路來回；超過 6 張才維持原本 3 張一批
+      const SINGLE_CALL_MAX = 6;
+      const BATCH_SIZE = toUploadQueue.length <= SINGLE_CALL_MAX ? toUploadQueue.length : 3;
+      const tStart = performance.now();
+      let tCompressed = 0, tFirstDone = 0;
       let totalUploaded = 0;
       let sharedSeqNo = null;
       let sharedFolderId = null;
@@ -1873,9 +1891,8 @@
         progressStatusText.innerText = '正在建立公廁資料夾與處理首批照片...';
         
         const firstBatch = batches[0];
-        const firstBase64List = await Promise.all(
-          firstBatch.items.map(item => compressImageOnDemand(item.file, 960, 0.48))
-        );
+        const firstBase64List = await compressItemsLimited(firstBatch.items, 3);
+        tCompressed = performance.now();
 
         const firstRes = await callBackend('uploadDataBatch', {
           type: selectedToilet.type,
@@ -1897,6 +1914,7 @@
           throw new Error(firstRes ? firstRes.message : '首批建立資料夾失敗');
         }
 
+        tFirstDone = performance.now();
         sharedFolderId = firstRes.folderId;
         sharedFolderUrl = firstRes.folderUrl;
         sharedSeqNo = firstRes.seqNo;
@@ -2001,7 +2019,10 @@
         }
 
         if (totalUploaded > 0) {
-          showToast(`✅ ${selectedToilet.id} 上傳 ${totalUploaded} 張成功！`);
+          const tEnd = performance.now();
+          const sec = (n) => (n / 1000).toFixed(1);
+          console.log(`[上傳耗時] ${selectedToilet.id} ${totalUploaded} 張：壓縮 ${sec(tCompressed - tStart)}s｜首批上傳 ${sec(tFirstDone - tCompressed)}s｜其餘 ${sec(tEnd - tFirstDone)}s｜合計 ${sec(tEnd - tStart)}s`);
+          showToast(`✅ ${selectedToilet.id} 上傳 ${totalUploaded} 張成功！（${sec(tEnd - tStart)} 秒）`);
           allHistory.unshift({ 
             no: sharedSeqNo || '-', 
             code: selectedToilet.id, 
