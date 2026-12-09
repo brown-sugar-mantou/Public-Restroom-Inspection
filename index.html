@@ -782,7 +782,7 @@
   </div>
 
   <script>
-    const GAS_EXEC_URL = 'https://script.google.com/macros/s/AKfycbx-r0uMfTIS5NmcYi7b9GF03cS7DwRRj9rqAtKgXrEiV4fwdss4AytpeUeC9VrGSQAA-A/exec';
+    const GAS_EXEC_URL = 'https://script.google.com/macros/s/AKfycbyxwaxT4wZEaV7XyFvadnSWnyRD96Ig1Ja_hhyiRLUnK0BDXuhkFHItaV_fjxpuXOdR7A/exec';
 
     const memoryStore = {};
     const safeStorage = {
@@ -812,7 +812,7 @@
     let isPickerAwaiting = false;
 
     const CAT_REGEX = /(?:[\-\_\(\（\s]*)(男廁|女廁|無障礙廁所|親子廁所|混合廁所|性別友善廁所|無障礙|哺集乳室|多功能廁所|廁所)[\)\）\s]*$/i;
-    const FLOOR_REGEX = /(?:[\-\_\(\（\s]*)([B|b]\d+\s*(?:F|f|樓)?|\d+\s*(?:F|f|樓)|[一二三四五六七八九十]+\s*樓|[地|頂]下?\d*\s*樓?)[\)\）\s]*$/i;
+    const FLOOR_REGEX = /(?:[\-\_\(\（\s]*)([Bb]\d+\s*(?:F|f|樓)?|\d+\s*(?:F|f|樓)|[一二三四五六七八九十]+\s*樓|[地頂]下\s*[一二三四五六七八九十\d]*\s*樓?|[地頂]\s*[一二三四五六七八九十\d]+\s*樓|頂樓)[\)\）\s]*$/i;
     const parsedNameCache = {};
 
     function parseToiletName(fullName) {

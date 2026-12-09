@@ -1,4 +1,11 @@
-const SHEET_ID = '1Tm7dtdg3aPox3OW4aGWZLLi4pwkW8FYEF2ip-7XYc64';
+// 公廁名冊來源：共用試算表（唯讀，本程式只讀取、不會寫入）
+const SHEET_ID = '1yajz3B7LUmPCE59mFoxSQb-RLL2IZ-B-A9SDuTMAh4o';
+const TOILET_SHEET_NAME = '115年列管公廁';
+const TOILET_SHEET_GID = 505089128; // 分頁改名時，改用 gid 找回
+const TOILET_CACHE_META_KEY = 'TOILET_MASTER_META_V4';
+// 類型以兩個分頁的名單為準：在「每月重點」分頁＝重點公廁、在「優等級公廁巡檢」分頁＝優等公廁，其餘＝列管公廁
+const KEY_TOILET_TAB = '115年每月重點';
+const EXCELLENT_TOILET_TAB = '115年優等級公廁巡檢';
 
 /**
  * 處理 GET 請求：
@@ -10,19 +17,14 @@ function doGet(e) {
   const action = params.action;
   const page = params.page;
 
-  if (action === 'init') {
+  if (action === 'init' || action === 'toilets') {
     return createJsonResponse({
       success: true,
-      toilets: getToiletList()
+      toilets: getToiletList(params.force === '1')
     });
   }
 
-  if (action === 'toilets') {
-    return createJsonResponse({
-      success: true,
-      toilets: getToiletList()
-    });
-  }
+  if (action === 'typecheck') return createJsonResponse(getToiletTypeDiagnostics());
 
   if (page === 'manifest') return getManifest();
   if (page === 'sw') return getServiceWorker();
@@ -51,7 +53,7 @@ function doPost(e) {
     if (action === 'init') {
       return createJsonResponse({
         success: true,
-        toilets: getToiletList()
+        toilets: getToiletList(Boolean(body.payload && body.payload.force))
       });
     }
 
@@ -103,12 +105,142 @@ function getServiceWorker() {
 }
 
 /**
- * 支援自動分塊快取 (Chunked Cache) 的公廁名冊讀取：
- * 突破 Google CacheService 單一 Key 100KB 的限制，即使數千筆公廁也能 100% 命中快取
+ * 依第一列標題找出各欄位位置；標題認不出來時退回 A~E 欄固定順序
+ * （類型、鄉鎮、編號、名稱、單位）。
  */
-function getToiletList() {
+function detectToiletColumns(headerRow) {
+  const rules = [
+    ['id', /編號|代碼|代號/],
+    ['township', /鄉鎮|行政區|鄉鎮市/],
+    ['type', /類型|類別|種類/],
+    ['unit', /單位|機關|管理/],
+    ['name', /名稱|名字/]
+  ];
+  const map = {};
+  const used = {};
+  rules.forEach(([field, re]) => {
+    for (let c = 0; c < headerRow.length; c++) {
+      if (!used[c] && re.test(String(headerRow[c]))) {
+        map[field] = c;
+        used[c] = true;
+        break;
+      }
+    }
+  });
+  // 必要欄位：鄉鎮市、公廁名稱。共用表沒有「類型」欄時，類型改由底色判斷。
+  if (map.township !== undefined && map.name !== undefined) {
+    if (map.type === undefined) map.type = -1;
+    if (map.id === undefined) map.id = -1;
+    if (map.unit === undefined) map.unit = -1;
+    return map;
+  }
+  console.warn('公廁名冊標題無法辨識，改用 A~E 欄固定順序。標題：' + JSON.stringify(headerRow));
+  return { type: 0, township: 1, id: 2, name: 3, unit: 4 };
+}
+
+/**
+ * 由底色判斷公廁類型：紫底＝重點公廁、紅底＝優等公廁、其他（白、黃、無色）＝列管公廁。
+ * 以色相判斷，淺紫、深紫、淺紅、深紅都能辨識；灰白、黃、橘、藍一律不算。
+ */
+function classifyBackground(hex) {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+  if (!m) return '';
+  const r = parseInt(m[1], 16) / 255, g = parseInt(m[2], 16) / 255, b = parseInt(m[3], 16) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  const l = (max + min) / 2;
+  if (d === 0) return '';
+  const sat = d / (1 - Math.abs(2 * l - 1));
+  if (sat < 0.12 || l > 0.97 || l < 0.1) return '';
+  let h;
+  if (max === r) h = ((g - b) / d + 6) % 6;
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  h *= 60;
+  if (h <= 20 || h >= 340) return '優等公廁';
+  if (h >= 240 && h <= 335) return '重點公廁';
+  return '';
+}
+
+// 底色判斷（備援用）：公廁編號格優先，其次名稱格，紫＝重點、紅＝優等，其餘＝列管
+function typeFromBackgrounds(idHex, nameHex) {
+  return classifyBackground(idHex) || classifyBackground(nameHex) || '列管公廁';
+}
+
+/** 依名稱找分頁；找不到完整名稱時，用關鍵字（去掉年度）找 */
+function findTabByName(ss, exactName) {
+  const exact = ss.getSheetByName(exactName);
+  if (exact) return exact;
+  const keyword = exactName.replace(/^\d+年/, '');
+  return ss.getSheets().find(s => s.getSheetName().indexOf(keyword) >= 0 && s.getSheetName().indexOf('114') < 0) || null;
+}
+
+/** 讀某分頁的「編號」欄，回傳編號集合；分頁或編號欄找不到回傳 null */
+function readIdSet(ss, tabName) {
+  const sh = findTabByName(ss, tabName);
+  if (!sh || sh.getLastRow() < 2) return null;
+  const lastCol = sh.getLastColumn();
+  const header = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  let idCol = -1;
+  for (let c = 0; c < header.length; c++) {
+    if (/編號/.test(String(header[c]))) { idCol = c; break; }
+  }
+  if (idCol < 0) return null;
+  const vals = sh.getRange(2, idCol + 1, sh.getLastRow() - 1, 1).getValues();
+  const set = {};
+  vals.forEach(r => { const v = String(r[0] === null ? '' : r[0]).trim(); if (v) set[v] = true; });
+  return set;
+}
+
+/** 重點與優等名單；任一分頁讀不到就回傳 null，改用底色判斷 */
+function loadTypeSets(ss) {
+  const key = readIdSet(ss, KEY_TOILET_TAB);
+  const excellent = readIdSet(ss, EXCELLENT_TOILET_TAB);
+  if (!key || !excellent) {
+    console.warn('找不到「每月重點」或「優等級公廁巡檢」分頁的編號，改用底色判斷類型。');
+    return null;
+  }
+  return { key: key, excellent: excellent };
+}
+
+/** 檢查用：?action=typecheck 回傳各類型數量與名單核對結果 */
+function getToiletTypeDiagnostics() {
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  const sets = loadTypeSets(ss);
+  const list = getToiletList(true);
+  const counts = { '重點公廁': 0, '優等公廁': 0, '列管公廁': 0 };
+  const ids = {};
+  let noId = 0;
+  list.forEach(r => { counts[r[0]] = (counts[r[0]] || 0) + 1; if (r[2]) ids[r[2]] = true; else noId++; });
+  const result = { success: true, source: sets ? '分頁名單' : '底色(備援)', rosterRows: list.length, counts: counts, rowsWithoutId: noId };
+  if (sets) {
+    result.keyTabIds = Object.keys(sets.key).length;
+    result.excellentTabIds = Object.keys(sets.excellent).length;
+    result.notInRoster = Object.keys(sets.key).concat(Object.keys(sets.excellent)).filter(i => !ids[i]).slice(0, 50);
+  }
+  return result;
+}
+
+function findToiletSheet(ss) {
+  const byName = ss.getSheetByName(TOILET_SHEET_NAME);
+  if (byName) return byName;
+  return ss.getSheets().find(s => s.getSheetId() === TOILET_SHEET_GID) || null;
+}
+
+function clearToiletCache() {
   const cache = CacheService.getScriptCache();
-  const metaStr = cache.get('TOILET_MASTER_META_V2');
+  const keys = [TOILET_CACHE_META_KEY, 'TOILET_MASTER_META_V3', 'TOILET_MASTER_META_V2', 'TOILET_MASTER_DATA'];
+  for (let i = 0; i < 30; i++) keys.push('TOILET_CHUNK_' + i);
+  cache.removeAll(keys);
+}
+
+/**
+ * 公廁名冊讀取（唯讀）。force=true 時先清除快取，直接重讀試算表。
+ * 使用分塊快取突破 CacheService 單一 Key 100KB 限制，快取 6 小時。
+ */
+function getToiletList(force) {
+  const cache = CacheService.getScriptCache();
+  if (force) clearToiletCache();
+  const metaStr = force ? null : cache.get(TOILET_CACHE_META_KEY);
 
   if (metaStr) {
     try {
@@ -133,30 +265,44 @@ function getToiletList() {
     }
   }
 
-  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName('115年列管公廁');
+  const ss = SpreadsheetApp.openById(SHEET_ID);
+  const sheet = findToiletSheet(ss);
   if (!sheet) return [];
   const lastRow = sheet.getLastRow();
+  const lastCol = Math.max(sheet.getLastColumn(), 5);
   if (lastRow < 2) return [];
-  const data = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
-  const filteredData = data
-    .filter(row => row[0] && row[1] && row[3])
-    .map(row => [
-      String(row[0]).trim(),
-      String(row[1]).trim(),
-      String(row[2] || '').trim(),
-      String(row[3]).trim(),
-      String(row[4] || '').trim()
-    ]);
+  const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  const col = detectToiletColumns(values[0]);
+  const cell = (row, idx) => (idx >= 0 ? String(row[idx] === undefined || row[idx] === null ? '' : row[idx]).trim() : '');
+
+  // 沒有類型欄時：以「每月重點」「優等級公廁巡檢」兩個分頁的編號名單判斷；讀不到名單才退回底色
+  let typeOf = null;
+  if (col.type < 0) {
+    const sets = loadTypeSets(ss);
+    if (sets) {
+      typeOf = (row, i) => {
+        const id = cell(row, col.id);
+        return sets.excellent[id] ? '優等公廁' : (sets.key[id] ? '重點公廁' : '列管公廁');
+      };
+    } else {
+      const bgs = sheet.getRange(2, 1, lastRow - 1, Math.max(col.id, col.name) + 1).getBackgrounds();
+      typeOf = (row, i) => typeFromBackgrounds(col.id >= 0 ? bgs[i][col.id] : '', bgs[i][col.name]);
+    }
+  }
+  const filteredData = values.slice(1)
+    .map((row, i) => [typeOf ? typeOf(row, i) : cell(row, col.type), cell(row, col.township), cell(row, col.id), cell(row, col.name), cell(row, col.unit)])
+    .filter(r => r[0] && r[1] && r[3]);
 
   try {
     const jsonStr = JSON.stringify(filteredData);
     const CHUNK_SIZE = 45000; // 安全低於 100KB 上限
     const chunkCount = Math.ceil(jsonStr.length / CHUNK_SIZE);
-    const toPut = { 'TOILET_MASTER_META_V2': String(chunkCount) };
+    const toPut = {};
+    toPut[TOILET_CACHE_META_KEY] = String(chunkCount);
     for (let i = 0; i < chunkCount; i++) {
       toPut['TOILET_CHUNK_' + i] = jsonStr.substring(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
     }
-    cache.putAll(toPut, 21600); // 快取 6 小時
+    cache.putAll(toPut, 21600);
   } catch (e) {
     console.warn('寫入分塊快取失敗:', e);
   }
@@ -375,9 +521,6 @@ function uploadDataBatch(payload) {
 
 function resetAllCache() {
   PropertiesService.getScriptProperties().deleteAllProperties();
-  const cache = CacheService.getScriptCache();
-  cache.remove('TOILET_MASTER_DATA');
-  cache.remove('TOILET_MASTER_META_V2');
-  for (let i = 0; i < 20; i++) cache.remove('TOILET_CHUNK_' + i);
+  clearToiletCache();
   console.log('所有快取屬性與公廁名冊快取已清空。');
 }
