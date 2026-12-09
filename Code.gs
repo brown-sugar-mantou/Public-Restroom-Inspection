@@ -122,7 +122,9 @@ function detectToiletColumns(headerRow) {
       }
     }
   });
-  if (['type', 'township', 'name'].every(f => map[f] !== undefined)) {
+  // 必要欄位：鄉鎮市、公廁名稱。共用表沒有「類型」欄時，類型一律視為列管公廁。
+  if (map.township !== undefined && map.name !== undefined) {
+    if (map.type === undefined) map.type = -1;
     if (map.id === undefined) map.id = -1;
     if (map.unit === undefined) map.unit = -1;
     return map;
@@ -183,10 +185,11 @@ function getToiletList(force) {
   if (lastRow < 2) return [];
   const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
   const col = detectToiletColumns(values[0]);
+  const DEFAULT_TYPE = '列管公廁';
   const cell = (row, idx) => (idx >= 0 ? String(row[idx] === undefined || row[idx] === null ? '' : row[idx]).trim() : '');
 
   const filteredData = values.slice(1)
-    .map(row => [cell(row, col.type), cell(row, col.township), cell(row, col.id), cell(row, col.name), cell(row, col.unit)])
+    .map(row => [col.type >= 0 ? cell(row, col.type) : DEFAULT_TYPE, cell(row, col.township), cell(row, col.id), cell(row, col.name), cell(row, col.unit)])
     .filter(r => r[0] && r[1] && r[3]);
 
   try {
