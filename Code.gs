@@ -21,6 +21,8 @@ function doGet(e) {
     });
   }
 
+  if (action === 'typecheck') return createJsonResponse(getToiletTypeDiagnostics());
+
   if (page === 'manifest') return getManifest();
   if (page === 'sw') return getServiceWorker();
 
@@ -122,7 +124,7 @@ function detectToiletColumns(headerRow) {
       }
     }
   });
-  // 必要欄位：鄉鎮市、公廁名稱。共用表沒有「類型」欄時，類型一律視為列管公廁。
+  // 必要欄位：鄉鎮市、公廁名稱。共用表沒有「類型」欄時，類型改由底色判斷。
   if (map.township !== undefined && map.name !== undefined) {
     if (map.type === undefined) map.type = -1;
     if (map.id === undefined) map.id = -1;
@@ -131,6 +133,61 @@ function detectToiletColumns(headerRow) {
   }
   console.warn('公廁名冊標題無法辨識，改用 A~E 欄固定順序。標題：' + JSON.stringify(headerRow));
   return { type: 0, township: 1, id: 2, name: 3, unit: 4 };
+}
+
+/**
+ * 由底色判斷公廁類型：紫底＝重點公廁、紅底＝優等公廁、其他（白、黃、無色）＝列管公廁。
+ * 以色相判斷，淺紫、深紫、淺紅、深紅都能辨識；灰白、黃、橘、藍一律不算。
+ */
+function classifyBackground(hex) {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+  if (!m) return '';
+  const r = parseInt(m[1], 16) / 255, g = parseInt(m[2], 16) / 255, b = parseInt(m[3], 16) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  const l = (max + min) / 2;
+  if (d === 0) return '';
+  const sat = d / (1 - Math.abs(2 * l - 1));
+  if (sat < 0.12 || l > 0.97 || l < 0.1) return '';
+  let h;
+  if (max === r) h = ((g - b) / d + 6) % 6;
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  h *= 60;
+  if (h <= 20 || h >= 340) return '優等公廁';
+  if (h >= 240 && h <= 335) return '重點公廁';
+  return '';
+}
+
+// 一列中任一欄位為紅底即優等，其次紫底為重點，否則列管
+function typeFromRowBackgrounds(bgRow) {
+  let found = '列管公廁';
+  for (let i = 0; i < bgRow.length; i++) {
+    const t = classifyBackground(bgRow[i]);
+    if (t === '優等公廁') return t;
+    if (t === '重點公廁') found = t;
+  }
+  return found;
+}
+
+/** 檢查用：?action=typecheck 回傳各類型數量，以及每欄出現過的底色，確認顏色有被正確讀到 */
+function getToiletTypeDiagnostics() {
+  const sheet = findToiletSheet(SpreadsheetApp.openById(SHEET_ID));
+  if (!sheet) return { success: false, message: '找不到名冊分頁' };
+  const lastRow = sheet.getLastRow();
+  const cols = Math.min(Math.max(sheet.getLastColumn(), 1), 8);
+  const bgs = sheet.getRange(1, 1, lastRow, cols).getBackgrounds();
+  const colors = {};
+  const counts = { '重點公廁': 0, '優等公廁': 0, '列管公廁': 0 };
+  bgs.forEach((row, ri) => {
+    row.forEach((hex, ci) => {
+      if (ri > 0 && hex && hex !== '#ffffff') {
+        const key = String.fromCharCode(65 + ci) + ' ' + hex + ' → ' + (classifyBackground(hex) || '不算');
+        colors[key] = (colors[key] || 0) + 1;
+      }
+    });
+    if (ri > 0) counts[typeFromRowBackgrounds(row)]++;
+  });
+  return { success: true, rows: lastRow - 1, counts: counts, colors: colors };
 }
 
 function findToiletSheet(ss) {
@@ -185,11 +242,16 @@ function getToiletList(force) {
   if (lastRow < 2) return [];
   const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
   const col = detectToiletColumns(values[0]);
-  const DEFAULT_TYPE = '列管公廁';
   const cell = (row, idx) => (idx >= 0 ? String(row[idx] === undefined || row[idx] === null ? '' : row[idx]).trim() : '');
 
+  // 沒有類型欄時，改由底色判斷（紫＝重點、紅＝優等、其餘＝列管）
+  let bgs = null;
+  if (col.type < 0) {
+    const bgCols = Math.max(col.township, col.id, col.name, col.unit, 0) + 1;
+    bgs = sheet.getRange(2, 1, lastRow - 1, bgCols).getBackgrounds();
+  }
   const filteredData = values.slice(1)
-    .map(row => [col.type >= 0 ? cell(row, col.type) : DEFAULT_TYPE, cell(row, col.township), cell(row, col.id), cell(row, col.name), cell(row, col.unit)])
+    .map((row, i) => [bgs ? typeFromRowBackgrounds(bgs[i]) : cell(row, col.type), cell(row, col.township), cell(row, col.id), cell(row, col.name), cell(row, col.unit)])
     .filter(r => r[0] && r[1] && r[3]);
 
   try {
