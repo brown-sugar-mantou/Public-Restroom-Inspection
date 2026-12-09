@@ -954,23 +954,8 @@
         }
       } catch (e) {}
 
-      // 2. 備份預設名冊
-      if (!isDataLoaded) {
-        allData = [
-          ['重點公廁', '南投市', 'M010000001', '南投市中山公園女廁', '南投市公所'],
-          ['重點公廁', '南投市', 'M010000002', '南投市中山公園男廁', '南投市公所'],
-          ['重點公廁', '南投市', 'M010000003', '南投市仁壽公園女廁', '南投市公所'],
-          ['重點公廁', '南投市', 'M010000010', '南投市公所1F男廁', '南投市公所'],
-          ['重點公廁', '南投市', 'M010000011', '南投市公所1F女廁', '南投市公所'],
-          ['列管公廁', '中寮鄉', 'M080000011', '中寮鄉公所1F-女廁', '中寮鄉公所'],
-          ['列管公廁', '中寮鄉', 'M080000012', '中寮鄉公所1F-男廁', '中寮鄉公所'],
-          ['列管公廁', '中寮鄉', 'M080000030', '中寮鄉公所1F-無障礙廁所', '中寮鄉公所']
-        ];
-        isDataLoaded = true;
-        allData.forEach(r => parseToiletName(r[3]));
-        updateMasterCountBadge();
-        autoSelectDefault();
-      }
+      // 沒有本機名單時不再使用範例名單（避免誤傳到錯的公廁），改顯示提示，等按開始後同步
+      if (!isDataLoaded) updateMasterCountBadge();
 
       // 名單改在輸入姓名按下開始後同步一次（見 enterApp），開啟 App 時不再自動連線
     });
@@ -994,8 +979,13 @@
 
     function updateMasterCountBadge() {
       const badge = document.getElementById('masterCountBadge');
-      if (badge && allData.length > 0) {
+      if (!badge) return;
+      if (allData.length > 0) {
         badge.innerText = `共 ${allData.length} 筆公廁`;
+        badge.style.color = '';
+      } else {
+        badge.innerText = '⚠️ 尚未取得名單，請按右上角同步';
+        badge.style.color = '#FCA5A5';
       }
     }
 
@@ -1004,7 +994,7 @@
       await fetchDataInBackground(true);
     }
 
-    async function fetchDataInBackground(showSuccessToast = false, forceRefresh = false, signal) {
+    async function fetchDataInBackground(showSuccessToast = false, forceRefresh = false, signal, keepSelection = false) {
       try {
         const res = await callBackend('init', { signal });
         if (res && res.success) {
@@ -1015,6 +1005,7 @@
             allData.forEach(r => parseToiletName(r[3]));
             updateMasterCountBadge();
             try { safeStorage.setItem('toilet_master_cache_v2', JSON.stringify(allData)); } catch (e) {}
+            try { safeStorage.setItem('toilet_master_synced_at', String(Date.now())); } catch (e) {}
             if (!hadDataBefore || !selectedToilet) autoSelectDefault();
           }
           if (showSuccessToast) showToast(`同步完成 (${allData.length} 筆公廁)`);
@@ -1063,6 +1054,7 @@
         btnText.innerText = prevText;
         if (spinner) spinner.style.display = 'none';
         if (ok) showToast(`名單已同步 (${allData.length} 筆公廁)`);
+        else if (allData.length === 0) showToast('尚未取得公廁名單，請連上網路後按右上角同步', 'error');
       }
 
       const welcomeScreen = document.getElementById('welcome-screen');
@@ -1075,6 +1067,31 @@
         appMain.style.opacity = '1';
       }, 200);
     }
+
+    // 名單超過 12 小時沒同步，App 回到前景時自動補同步一次（失敗 30 分鐘內不重試）
+    const ROSTER_STALE_MS = 12 * 60 * 60 * 1000;
+    const ROSTER_RETRY_MS = 30 * 60 * 1000;
+    let lastRosterTry = 0, resyncing = false;
+
+    function getLastRosterSync() {
+      return parseInt(safeStorage.getItem('toilet_master_synced_at') || '0', 10) || 0;
+    }
+
+    async function maybeResyncRoster() {
+      if (!rosterSynced || isEntering || resyncing || isUploading) return;
+      const now = Date.now();
+      if (now - getLastRosterSync() < ROSTER_STALE_MS) return;
+      if (now - lastRosterTry < ROSTER_RETRY_MS) return;
+      lastRosterTry = now;
+      resyncing = true;
+      const ok = await fetchDataInBackground(false, false, undefined, true);
+      resyncing = false;
+      if (ok) showToast(`名單已自動更新 (${allData.length} 筆公廁)`);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') maybeResyncRoster();
+    });
 
     function editProfile() {
       const newName = prompt("請輸入新的巡檢員姓名：", getUserName());
