@@ -912,7 +912,12 @@
           method: 'GET',
           redirect: 'follow'
         });
-        return await res.json();
+        const text = await res.text();
+        try {
+          return JSON.parse(text);
+        } catch (e) {
+          throw new Error('伺服器回傳的不是名冊資料（HTTP ' + res.status + '），請檢查 Apps Script 部署版本與存取權限');
+        }
       } else {
         const res = await fetch(GAS_EXEC_URL, {
           method: 'POST',
@@ -1037,9 +1042,13 @@
             enterApp();
           }
           if (showSuccessToast) showToast(`已強制同步最新名冊 (${allData.length} 筆公廁)`);
+          if (!Array.isArray(res.toilets) || res.toilets.length === 0) showToast('伺服器回傳 0 筆名冊，請檢查試算表與權限');
+        } else {
+          showToast('名冊同步失敗：' + ((res && res.message) || '伺服器回應異常'));
         }
       } catch (e) {
         console.warn('背景連線伺服器失敗:', e);
+        showToast('名冊同步失敗：' + (e && e.message ? e.message : e));
         const btn = document.getElementById('enterBtn');
         if (btn.disabled) {
           btn.disabled = false;
