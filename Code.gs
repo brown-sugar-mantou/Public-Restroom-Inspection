@@ -158,15 +158,10 @@ function classifyBackground(hex) {
   return '';
 }
 
-// 一列中任一欄位為紅底即優等，其次紫底為重點，否則列管
-function typeFromRowBackgrounds(bgRow) {
-  let found = '列管公廁';
-  for (let i = 0; i < bgRow.length; i++) {
-    const t = classifyBackground(bgRow[i]);
-    if (t === '優等公廁') return t;
-    if (t === '重點公廁') found = t;
-  }
-  return found;
+// 類型判斷優先順序：公廁編號格為紫（重點）或紅（優等）時以編號為準；
+// 編號格沒有紫紅色，再看公廁名稱格；都沒有（白、黃、無色）＝列管公廁
+function typeFromBackgrounds(idHex, nameHex) {
+  return classifyBackground(idHex) || classifyBackground(nameHex) || '列管公廁';
 }
 
 /** 檢查用：?action=typecheck 回傳各類型數量，以及每欄出現過的底色，確認顏色有被正確讀到 */
@@ -174,20 +169,22 @@ function getToiletTypeDiagnostics() {
   const sheet = findToiletSheet(SpreadsheetApp.openById(SHEET_ID));
   if (!sheet) return { success: false, message: '找不到名冊分頁' };
   const lastRow = sheet.getLastRow();
-  const cols = Math.min(Math.max(sheet.getLastColumn(), 1), 8);
-  const bgs = sheet.getRange(1, 1, lastRow, cols).getBackgrounds();
+  const lastCol = Math.max(sheet.getLastColumn(), 5);
+  const col = detectToiletColumns(sheet.getRange(1, 1, 1, lastCol).getValues()[0]);
+  const bgs = sheet.getRange(1, 1, lastRow, Math.min(lastCol, 8)).getBackgrounds();
   const colors = {};
   const counts = { '重點公廁': 0, '優等公廁': 0, '列管公廁': 0 };
   bgs.forEach((row, ri) => {
+    if (ri === 0) return;
     row.forEach((hex, ci) => {
-      if (ri > 0 && hex && hex !== '#ffffff') {
+      if (hex && hex !== '#ffffff') {
         const key = String.fromCharCode(65 + ci) + ' ' + hex + ' → ' + (classifyBackground(hex) || '不算');
         colors[key] = (colors[key] || 0) + 1;
       }
     });
-    if (ri > 0) counts[typeFromRowBackgrounds(row)]++;
+    counts[typeFromBackgrounds(col.id >= 0 ? row[col.id] : '', row[col.name])]++;
   });
-  return { success: true, rows: lastRow - 1, counts: counts, colors: colors };
+  return { success: true, rows: lastRow - 1, idColumn: col.id >= 0 ? String.fromCharCode(65 + col.id) : '', nameColumn: String.fromCharCode(65 + col.name), counts: counts, colors: colors };
 }
 
 function findToiletSheet(ss) {
@@ -244,14 +241,13 @@ function getToiletList(force) {
   const col = detectToiletColumns(values[0]);
   const cell = (row, idx) => (idx >= 0 ? String(row[idx] === undefined || row[idx] === null ? '' : row[idx]).trim() : '');
 
-  // 沒有類型欄時，改由底色判斷（紫＝重點、紅＝優等、其餘＝列管）
+  // 沒有類型欄時，改由底色判斷：公廁編號格優先，其次公廁名稱格（紫＝重點、紅＝優等、其餘＝列管）
   let bgs = null;
   if (col.type < 0) {
-    const bgCols = Math.max(col.township, col.id, col.name, col.unit, 0) + 1;
-    bgs = sheet.getRange(2, 1, lastRow - 1, bgCols).getBackgrounds();
+    bgs = sheet.getRange(2, 1, lastRow - 1, Math.max(col.id, col.name) + 1).getBackgrounds();
   }
   const filteredData = values.slice(1)
-    .map((row, i) => [bgs ? typeFromRowBackgrounds(bgs[i]) : cell(row, col.type), cell(row, col.township), cell(row, col.id), cell(row, col.name), cell(row, col.unit)])
+    .map((row, i) => [bgs ? typeFromBackgrounds(col.id >= 0 ? bgs[i][col.id] : '', bgs[i][col.name]) : cell(row, col.type), cell(row, col.township), cell(row, col.id), cell(row, col.name), cell(row, col.unit)])
     .filter(r => r[0] && r[1] && r[3]);
 
   try {
