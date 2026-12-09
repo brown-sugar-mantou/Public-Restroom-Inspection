@@ -908,7 +908,8 @@
         const sep = GAS_EXEC_URL.includes('?') ? '&' : '?';
         const res = await fetch(`${GAS_EXEC_URL}${sep}action=${action}&_t=${Date.now()}`, {
           method: 'GET',
-          redirect: 'follow'
+          redirect: 'follow',
+          signal: payload && payload.signal
         });
         const text = await res.text();
         try {
@@ -971,7 +972,7 @@
         autoSelectDefault();
       }
 
-      fetchDataInBackground(false);
+      // 名單改在輸入姓名按下開始後同步一次（見 enterApp），開啟 App 時不再自動連線
     });
 
     window.addEventListener('focus', () => {
@@ -1003,9 +1004,9 @@
       await fetchDataInBackground(true);
     }
 
-    async function fetchDataInBackground(showSuccessToast = false) {
+    async function fetchDataInBackground(showSuccessToast = false, forceRefresh = false, signal) {
       try {
-        const res = await callBackend('init');
+        const res = await callBackend('init', { signal });
         if (res && res.success) {
           const hadDataBefore = isDataLoaded;
           if (Array.isArray(res.toilets) && res.toilets.length > 0) {
@@ -1016,32 +1017,53 @@
             try { safeStorage.setItem('toilet_master_cache_v2', JSON.stringify(allData)); } catch (e) {}
             if (!hadDataBefore || !selectedToilet) autoSelectDefault();
           }
-          const btn = document.getElementById('enterBtn');
-          if (btn.disabled) {
-            btn.disabled = false;
-            enterApp();
-          }
           if (showSuccessToast) showToast(`同步完成 (${allData.length} 筆公廁)`);
+          return !!(Array.isArray(res.toilets) && res.toilets.length > 0);
         }
+        return false;
       } catch (e) {
         console.warn('背景連線伺服器失敗:', e);
-        showToast('名冊同步失敗：' + (e && e.message ? e.message : e));
-        const btn = document.getElementById('enterBtn');
-        if (btn.disabled) {
-          btn.disabled = false;
-          enterApp();
-        }
+        showToast(e && e.name === 'AbortError' ? '連線逾時，先使用上次的名單' : '名冊同步失敗：' + (e && e.message ? e.message : e));
+        return false;
       }
     }
 
     function getUserName() { return welcomeInput.value.trim(); }
 
-    function enterApp() {
+    let rosterSynced = false;   // 本次開啟 App 是否已同步過名單（只同步一次）
+    let isEntering = false;
+
+    async function enterApp() {
       const name = getUserName();
       if (!name) return showToast('請輸入巡檢員姓名', 'error');
-      
+      if (isEntering) return;
+
       safeStorage.setItem('toilet_user_name', name);
       updateAvatar();
+
+      // 輸入姓名後自動同步一次名單；之後不再自動連線，要更新請按右上角同步鈕
+      if (!rosterSynced) {
+        isEntering = true;
+        const btn = document.getElementById('enterBtn');
+        const btnText = document.getElementById('btnText');
+        const spinner = document.getElementById('btnSpinner');
+        const prevText = btnText.innerText;
+        btn.disabled = true;
+        btnText.innerText = '同步公廁名單中...';
+        if (spinner) spinner.style.display = 'inline-block';
+
+        const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 15000);
+        const ok = await fetchDataInBackground(false, false, ctrl ? ctrl.signal : undefined);
+        clearTimeout(timer);
+
+        rosterSynced = true;
+        isEntering = false;
+        btn.disabled = false;
+        btnText.innerText = prevText;
+        if (spinner) spinner.style.display = 'none';
+        if (ok) showToast(`名單已同步 (${allData.length} 筆公廁)`);
+      }
 
       const welcomeScreen = document.getElementById('welcome-screen');
       const appMain = document.getElementById('app-main');
