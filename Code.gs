@@ -165,26 +165,49 @@ function typeFromBackgrounds(idHex, nameHex) {
 }
 
 /** 檢查用：?action=typecheck 回傳各類型數量，以及每欄出現過的底色，確認顏色有被正確讀到 */
+function columnLetter(i) {
+  let n = i + 1, out = '';
+  while (n > 0) { const m = (n - 1) % 26; out = String.fromCharCode(65 + m) + out; n = Math.floor((n - 1) / 26); }
+  return out;
+}
+
 function getToiletTypeDiagnostics() {
   const sheet = findToiletSheet(SpreadsheetApp.openById(SHEET_ID));
   if (!sheet) return { success: false, message: '找不到名冊分頁' };
   const lastRow = sheet.getLastRow();
   const lastCol = Math.max(sheet.getLastColumn(), 5);
-  const col = detectToiletColumns(sheet.getRange(1, 1, 1, lastCol).getValues()[0]);
-  const bgs = sheet.getRange(1, 1, lastRow, Math.min(lastCol, 8)).getBackgrounds();
+  const range = sheet.getRange(1, 1, lastRow, lastCol);
+  const values = range.getValues();
+  const bgs = range.getBackgrounds();
+  const col = detectToiletColumns(values[0]);
   const colors = {};
   const counts = { '重點公廁': 0, '優等公廁': 0, '列管公廁': 0 };
-  bgs.forEach((row, ri) => {
-    if (ri === 0) return;
-    row.forEach((hex, ci) => {
+  const mismatch = []; // 別的欄有紫／紅，但最後判定不同的列
+  const skipped = [];  // 鄉鎮市或名稱空白、被名冊略過的列
+  for (let ri = 1; ri < bgs.length; ri++) {
+    const row = bgs[ri];
+    const final = typeFromBackgrounds(col.id >= 0 ? row[col.id] : '', row[col.name]);
+    counts[final]++;
+    const others = [];
+    for (let ci = 0; ci < row.length; ci++) {
+      const hex = row[ci];
       if (hex && hex !== '#ffffff') {
-        const key = String.fromCharCode(65 + ci) + ' ' + hex + ' → ' + (classifyBackground(hex) || '不算');
+        const key = columnLetter(ci) + ' ' + hex + ' → ' + (classifyBackground(hex) || '不算');
         colors[key] = (colors[key] || 0) + 1;
       }
-    });
-    counts[typeFromBackgrounds(col.id >= 0 ? row[col.id] : '', row[col.name])]++;
-  });
-  return { success: true, rows: lastRow - 1, idColumn: col.id >= 0 ? String.fromCharCode(65 + col.id) : '', nameColumn: String.fromCharCode(65 + col.name), counts: counts, colors: colors };
+      const t = classifyBackground(hex);
+      if (t && t !== final) others.push(columnLetter(ci) + ':' + t);
+    }
+    if (others.length && mismatch.length < 60) mismatch.push({ row: ri + 1, 判定: final, 其他欄: others.join(',') });
+    if ((!String(values[ri][col.township]).trim() || !String(values[ri][col.name]).trim()) && skipped.length < 60) {
+      skipped.push(ri + 1);
+    }
+  }
+  return {
+    success: true, rows: lastRow - 1,
+    idColumn: col.id >= 0 ? columnLetter(col.id) : '', nameColumn: columnLetter(col.name),
+    counts: counts, mismatch: mismatch, skippedRows: skipped, colors: colors
+  };
 }
 
 function findToiletSheet(ss) {
