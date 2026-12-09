@@ -1,4 +1,8 @@
-const SHEET_ID = '1Tm7dtdg3aPox3OW4aGWZLLi4pwkW8FYEF2ip-7XYc64';
+// 公廁名冊來源：共用試算表（唯讀，本程式只讀取、不會寫入）
+const SHEET_ID = '1yajz3B7LUmPCE59mFoxSQb-RLL2IZ-B-A9SDuTMAh4o';
+const TOILET_SHEET_NAME = '115年列管公廁';
+const TOILET_SHEET_GID = 505089128; // 分頁改名時，改用 gid 找回
+const TOILET_CACHE_META_KEY = 'TOILET_MASTER_META_V3';
 
 /**
  * 處理 GET 請求：
@@ -10,17 +14,10 @@ function doGet(e) {
   const action = params.action;
   const page = params.page;
 
-  if (action === 'init') {
+  if (action === 'init' || action === 'toilets') {
     return createJsonResponse({
       success: true,
-      toilets: getToiletList()
-    });
-  }
-
-  if (action === 'toilets') {
-    return createJsonResponse({
-      success: true,
-      toilets: getToiletList()
+      toilets: getToiletList(params.force === '1')
     });
   }
 
@@ -51,7 +48,7 @@ function doPost(e) {
     if (action === 'init') {
       return createJsonResponse({
         success: true,
-        toilets: getToiletList()
+        toilets: getToiletList(Boolean(body.payload && body.payload.force))
       });
     }
 
@@ -103,12 +100,58 @@ function getServiceWorker() {
 }
 
 /**
- * 支援自動分塊快取 (Chunked Cache) 的公廁名冊讀取：
- * 突破 Google CacheService 單一 Key 100KB 的限制，即使數千筆公廁也能 100% 命中快取
+ * 依第一列標題找出各欄位位置；標題認不出來時退回 A~E 欄固定順序
+ * （類型、鄉鎮、編號、名稱、單位）。
  */
-function getToiletList() {
+function detectToiletColumns(headerRow) {
+  const rules = [
+    ['id', /編號|代碼|代號/],
+    ['township', /鄉鎮|行政區|鄉鎮市/],
+    ['type', /類型|類別|種類/],
+    ['unit', /單位|機關|管理/],
+    ['name', /名稱|名字/]
+  ];
+  const map = {};
+  const used = {};
+  rules.forEach(([field, re]) => {
+    for (let c = 0; c < headerRow.length; c++) {
+      if (!used[c] && re.test(String(headerRow[c]))) {
+        map[field] = c;
+        used[c] = true;
+        break;
+      }
+    }
+  });
+  if (['type', 'township', 'name'].every(f => map[f] !== undefined)) {
+    if (map.id === undefined) map.id = -1;
+    if (map.unit === undefined) map.unit = -1;
+    return map;
+  }
+  console.warn('公廁名冊標題無法辨識，改用 A~E 欄固定順序。標題：' + JSON.stringify(headerRow));
+  return { type: 0, township: 1, id: 2, name: 3, unit: 4 };
+}
+
+function findToiletSheet(ss) {
+  const byName = ss.getSheetByName(TOILET_SHEET_NAME);
+  if (byName) return byName;
+  return ss.getSheets().find(s => s.getSheetId() === TOILET_SHEET_GID) || null;
+}
+
+function clearToiletCache() {
   const cache = CacheService.getScriptCache();
-  const metaStr = cache.get('TOILET_MASTER_META_V2');
+  const keys = [TOILET_CACHE_META_KEY, 'TOILET_MASTER_META_V2', 'TOILET_MASTER_DATA'];
+  for (let i = 0; i < 30; i++) keys.push('TOILET_CHUNK_' + i);
+  cache.removeAll(keys);
+}
+
+/**
+ * 公廁名冊讀取（唯讀）。force=true 時先清除快取，直接重讀試算表。
+ * 使用分塊快取突破 CacheService 單一 Key 100KB 限制，快取 6 小時。
+ */
+function getToiletList(force) {
+  const cache = CacheService.getScriptCache();
+  if (force) clearToiletCache();
+  const metaStr = force ? null : cache.get(TOILET_CACHE_META_KEY);
 
   if (metaStr) {
     try {
@@ -133,30 +176,29 @@ function getToiletList() {
     }
   }
 
-  const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName('115年列管公廁');
+  const sheet = findToiletSheet(SpreadsheetApp.openById(SHEET_ID));
   if (!sheet) return [];
   const lastRow = sheet.getLastRow();
+  const lastCol = Math.max(sheet.getLastColumn(), 5);
   if (lastRow < 2) return [];
-  const data = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
-  const filteredData = data
-    .filter(row => row[0] && row[1] && row[3])
-    .map(row => [
-      String(row[0]).trim(),
-      String(row[1]).trim(),
-      String(row[2] || '').trim(),
-      String(row[3]).trim(),
-      String(row[4] || '').trim()
-    ]);
+  const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  const col = detectToiletColumns(values[0]);
+  const cell = (row, idx) => (idx >= 0 ? String(row[idx] === undefined || row[idx] === null ? '' : row[idx]).trim() : '');
+
+  const filteredData = values.slice(1)
+    .map(row => [cell(row, col.type), cell(row, col.township), cell(row, col.id), cell(row, col.name), cell(row, col.unit)])
+    .filter(r => r[0] && r[1] && r[3]);
 
   try {
     const jsonStr = JSON.stringify(filteredData);
     const CHUNK_SIZE = 45000; // 安全低於 100KB 上限
     const chunkCount = Math.ceil(jsonStr.length / CHUNK_SIZE);
-    const toPut = { 'TOILET_MASTER_META_V2': String(chunkCount) };
+    const toPut = {};
+    toPut[TOILET_CACHE_META_KEY] = String(chunkCount);
     for (let i = 0; i < chunkCount; i++) {
       toPut['TOILET_CHUNK_' + i] = jsonStr.substring(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
     }
-    cache.putAll(toPut, 21600); // 快取 6 小時
+    cache.putAll(toPut, 21600);
   } catch (e) {
     console.warn('寫入分塊快取失敗:', e);
   }
@@ -375,9 +417,6 @@ function uploadDataBatch(payload) {
 
 function resetAllCache() {
   PropertiesService.getScriptProperties().deleteAllProperties();
-  const cache = CacheService.getScriptCache();
-  cache.remove('TOILET_MASTER_DATA');
-  cache.remove('TOILET_MASTER_META_V2');
-  for (let i = 0; i < 20; i++) cache.remove('TOILET_CHUNK_' + i);
+  clearToiletCache();
   console.log('所有快取屬性與公廁名冊快取已清空。');
 }
