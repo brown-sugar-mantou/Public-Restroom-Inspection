@@ -482,7 +482,12 @@
       position: absolute; inset: 0;
       background-color: rgba(11, 19, 43, 0.5);
       display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
-      z-index: 5; pointer-events: none; padding: 4px;
+      z-index: 5; pointer-events: auto; cursor: pointer; padding: 4px;
+    }
+    .undo-hint {
+      position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%;
+      background: rgba(15, 23, 42, 0.9); border: 1.5px solid #FBBF24; color: #FBBF24;
+      display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 900;
     }
     .uploaded-tag-card {
       width: 100%;
@@ -898,6 +903,8 @@
             }).withFailureHandler(reject).getToiletList();
           } else if (action === 'uploadDataBatch') {
             google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).uploadDataBatch(payload);
+          } else if (action === 'undoUpload') {
+            google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).undoUpload(payload);
           } else {
             reject(new Error('未知的 GAS 呼叫: ' + action));
           }
@@ -1755,7 +1762,7 @@
       idxBadge.innerText = `#${index + 1}`;
 
       if (isUploaded) {
-        const overlay = buildUploadedOverlayDOM(item.uploadedTo);
+        const overlay = buildUploadedOverlayDOM(item.uploadedTo, item);
         div.append(img, idxBadge, overlay);
         return div;
       }
@@ -1805,9 +1812,12 @@
       return div;
     }
 
-    function buildUploadedOverlayDOM(uploadedData) {
+    function buildUploadedOverlayDOM(uploadedData, item) {
       const overlay = document.createElement('div');
       overlay.className = 'uploaded-overlay';
+      if (item) {
+        overlay.addEventListener('click', (e) => { e.stopPropagation(); openUndoSheet(item); });
+      }
       let place = '', type = '';
       if (uploadedData && typeof uploadedData === 'object') {
         place = uploadedData.place || '';
@@ -1818,6 +1828,7 @@
         type = parts[1] ? parts[1].trim() : '';
       }
       overlay.innerHTML = `
+        ${item ? '<span class="undo-hint" title="點一下可撤銷">↩</span>' : ''}
         <div class="uploaded-tag-card">
           <div class="uploaded-tag-top">
             <span class="mini-check-dot"><i class="material-icons" style="font-size:12px; font-weight:900;">check</i></span>
@@ -1876,7 +1887,7 @@
           if (cb) cb.remove();
           const delBtn = card.querySelector('.delete-photo');
           if (delBtn) delBtn.remove();
-          card.appendChild(buildUploadedOverlayDOM(item.uploadedTo));
+          card.appendChild(buildUploadedOverlayDOM(item.uploadedTo, item));
           item.file = null;
         }
       });
@@ -1953,6 +1964,7 @@
       if (shortPlace.length > 5) shortPlace = shortPlace.substring(0, 5);
       if (!shortPlace) shortPlace = parsedTarget.baseName.substring(0, 5);
       const subType = parsedTarget.subTask;
+      const uploadToiletId = selectedToilet.id;
       const uploadedDataObj = { place: shortPlace, type: subType };
 
       try {
@@ -2004,11 +2016,14 @@
           accumulatedUrls = accumulatedUrls.concat(firstRes.photoUrls);
         }
 
-        firstBatch.items.forEach(p => {
+        firstBatch.items.forEach((p, i) => {
           p.status = 'success';
           p.selected = false;
           p.uploadedTo = uploadedDataObj;
-                  p.precomp = null;
+          p.precomp = null;
+          p.toiletId = uploadToiletId;
+          p.folderId = sharedFolderId;
+          p.driveFileId = (firstRes.fileIds || [])[i] || null;
         });
         totalUploaded += firstBatch.items.length;
         syncPreviewSelectionState();
@@ -2039,6 +2054,7 @@
 
               let retryCount = 0;
               let batchOk = false;
+              let okRes = null;
 
               while (retryCount < 3 && !batchOk && !cancelRequested) {
                 try {
@@ -2060,6 +2076,7 @@
 
                   if (bRes && bRes.success) {
                     batchOk = true;
+                    okRes = bRes;
                     if (bRes.timing) { srvFolderMs += bRes.timing.folderMs || 0; srvFilesMs += bRes.timing.filesMs || 0; }
                     if (Array.isArray(bRes.photoUrls)) {
                       accumulatedUrls = accumulatedUrls.concat(bRes.photoUrls);
@@ -2075,11 +2092,14 @@
               }
 
               if (batchOk) {
-                batch.items.forEach(p => {
+                batch.items.forEach((p, i) => {
                   p.status = 'success';
                   p.selected = false;
                   p.uploadedTo = uploadedDataObj;
                   p.precomp = null;
+                  p.toiletId = uploadToiletId;
+                  p.folderId = sharedFolderId;
+                  p.driveFileId = (okRes && okRes.fileIds || [])[i] || null;
                 });
                 totalUploaded += batch.items.length;
                 syncPreviewSelectionState();
@@ -2113,7 +2133,8 @@
             code: selectedToilet.id, 
             name: selectedToilet.name, 
             user: user, 
-            time: new Date().toISOString() 
+            time: new Date().toISOString(),
+            folderId: sharedFolderId
           });
           saveLocalDone();
           checkGroupCompletion();
@@ -2136,6 +2157,107 @@
         updateFloatingBar();
       }
     });
+
+    // ===== 撤銷已上傳的照片（移到 Drive 垃圾桶，30 天內可在 Drive 還原）=====
+    let isUndoing = false;
+
+    function escHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    }
+
+    function openUndoSheet(item) {
+      if (isUploading || isUndoing || !photoQueue.includes(item) || item.status !== 'success') return;
+      const canPhoto = !!(item.driveFileId && item.folderId);
+      const canAll = !!item.folderId;
+      if (!canPhoto && !canAll) {
+        showToast('這張照片無法在 App 撤銷，請到 Google Drive 手動處理', 'error');
+        return;
+      }
+      const place = (item.uploadedTo && item.uploadedTo.place) || '這間公廁';
+      const sub = (item.uploadedTo && item.uploadedTo.type && item.uploadedTo.type !== '一般') ? ' ' + item.uploadedTo.type : '';
+      document.getElementById('bottomSheetContainer').innerHTML = `
+        <div class="bottom-sheet-overlay" id="sheetOverlay" onclick="closeSheet()">
+          <div class="bottom-sheet" onclick="event.stopPropagation()">
+            <div class="sheet-handle"></div>
+            <div class="sheet-title">撤銷已上傳照片</div>
+            <div style="text-align:center; color:#94A3B8; font-size:13px; font-weight:700; margin-bottom:12px;">
+              ${escHtml(place + sub)}｜照片會移到 Drive 垃圾桶，30 天內可救回
+            </div>
+            <div class="sheet-list">
+              ${canPhoto ? '<div class="sheet-item" id="undoPhotoBtn"><span>↩ 只撤銷這一張</span></div>' : ''}
+              ${canAll ? `<div class="sheet-item" id="undoAllBtn"><span>🗑 撤銷「${escHtml(place + sub)}」今天全部照片</span></div>` : ''}
+              <div class="sheet-item" onclick="closeSheet()"><span>取消</span></div>
+            </div>
+          </div>
+        </div>`;
+      const photoBtn = document.getElementById('undoPhotoBtn');
+      const allBtn = document.getElementById('undoAllBtn');
+      if (photoBtn) photoBtn.addEventListener('click', () => performUndo('photo', item));
+      if (allBtn) allBtn.addEventListener('click', () => performUndo('all', item));
+      setTimeout(() => { const o = document.getElementById('sheetOverlay'); if (o) o.classList.add('show'); }, 10);
+    }
+
+    function removeUploadedItem(p) {
+      const idx = photoQueue.indexOf(p);
+      if (idx < 0) return;
+      if (p.previewUrl && p.previewUrl.startsWith('blob:')) URL.revokeObjectURL(p.previewUrl);
+      photoQueue.splice(idx, 1);
+      const card = document.querySelector(`#preview .preview-item[data-photo-id="${p.id}"]`);
+      if (card) card.remove();
+    }
+
+    async function performUndo(mode, item) {
+      if (isUndoing) return;
+      isUndoing = true;
+      closeSheet();
+      showToast('正在撤銷...');
+      try {
+        const today = getLocalDateStr();
+        const toiletId = item.toiletId;
+        let payload, removeItems, folderIds = [];
+        if (mode === 'photo') {
+          payload = { mode: 'photos', folderId: item.folderId, fileIds: [item.driveFileId] };
+          removeItems = [item];
+        } else {
+          const set = new Set();
+          if (item.folderId) set.add(item.folderId);
+          allHistory.forEach(h => { if (h.code === toiletId && h.folderId && isRecordToday(h.time, today)) set.add(h.folderId); });
+          photoQueue.forEach(p => { if (p.status === 'success' && p.toiletId === toiletId && p.folderId) set.add(p.folderId); });
+          folderIds = Array.from(set);
+          payload = { mode: 'folders', folderIds };
+          removeItems = photoQueue.filter(p => p.status === 'success' && p.toiletId === toiletId);
+        }
+
+        const res = await callBackend('undoUpload', payload);
+        if (!res || !res.success) throw new Error((res && res.message) || '撤銷失敗');
+
+        removeItems.forEach(removeUploadedItem);
+        if (mode === 'photo') {
+          // 該資料夾已經沒有照片 → 取消這次的「完成」記號
+          if (!res.folderHasFiles) allHistory = allHistory.filter(h => h.folderId !== item.folderId);
+        } else {
+          allHistory = allHistory.filter(h => !(h.code === toiletId && isRecordToday(h.time, today)));
+        }
+        saveLocalDone();
+        refreshAllIndexBadges();
+        syncPreviewSelectionState();
+        if (photoQueue.length === 0) document.getElementById('photoEmpty').classList.remove('hidden');
+
+        if (currentGroupRows.length > 0) {
+          const curRow = currentGroupRows.find(r => selectedToilet && r[2] === selectedToilet.id) || currentGroupRows[0];
+          renderSubTasks(curRow);
+        }
+        if (mode === 'all' && currentGroupRows.some(r => r[2] === toiletId)) {
+          switchSubTask(toiletId); // 切回被撤銷的那間，方便直接重新選照片上傳
+        }
+        showToast(mode === 'photo' ? '已撤銷 1 張，可重新選擇照片' : '已撤銷，可重新選擇照片上傳');
+      } catch (e) {
+        console.error('Undo Error:', e);
+        showToast('撤銷失敗：' + (e && e.message ? e.message : e), 'error');
+      } finally {
+        isUndoing = false;
+      }
+    }
 
     function checkGroupCompletion() {
       if (currentGroupRows.length > 0) {

@@ -57,6 +57,10 @@ function doPost(e) {
       });
     }
 
+    if (action === 'undoUpload') {
+      return createJsonResponse(undoUpload(body.payload || body));
+    }
+
     return createJsonResponse({ success: false, message: '未知的 action: ' + action });
   } catch (err) {
     console.error('doPost Error:', err);
@@ -486,8 +490,9 @@ function uploadDataBatch(payload) {
     }
     const tFolderDone = Date.now();
 
+    const fileIds = [];
     photos.forEach((b64, idx) => {
-      if (!b64) return;
+      if (!b64) { fileIds.push(null); return; }
       const cleanBase64 = b64.includes('base64,') ? b64.split('base64,')[1] : b64;
       const fileSeq = startIndex + idx + 1;
       const blob = Utilities.newBlob(
@@ -495,7 +500,7 @@ function uploadDataBatch(payload) {
         'image/jpeg',
         `${String(fileSeq).padStart(2, '0')}.jpg`
       );
-      toiletFolder.createFile(blob);
+      fileIds.push(toiletFolder.createFile(blob).getId());
     });
     const tEnd = Date.now();
 
@@ -505,6 +510,7 @@ function uploadDataBatch(payload) {
       seqNo: dateSeq,
       folderId: toiletFolder.getId(),
       folderUrl: toiletFolder.getUrl(),
+      fileIds: fileIds,
       name: name,
       code: id,
       // 伺服器端耗時（毫秒），供前端 console 判斷哪一段最慢
@@ -516,6 +522,104 @@ function uploadDataBatch(payload) {
       success: false,
       message: '伺服器錯誤：' + (error && error.message ? error.message : String(error))
     };
+  }
+}
+
+// ===== 撤銷已上傳照片（移到 Drive 垃圾桶，30 天內可在 Drive 還原）=====
+const UNDO_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 只允許撤銷 24 小時內建立的項目
+
+/** 是否為本系統建立的公廁資料夾：年度資料夾 > 「人名-日期巡檢照片」> 「NN.公廁名」 */
+function isOurToiletFolder(folder, yearFolder) {
+  if (!/^\d{2,}\./.test(folder.getName())) return false;
+  if (Date.now() - folder.getDateCreated().getTime() > UNDO_MAX_AGE_MS) return false;
+  const p1 = folder.getParents();
+  if (!p1.hasNext()) return false;
+  const dateFolder = p1.next();
+  if (!/巡檢照片$/.test(dateFolder.getName())) return false;
+  const p2 = dateFolder.getParents();
+  if (!p2.hasNext()) return false;
+  return p2.next().getId() === yearFolder.getId();
+}
+
+/** 是否為本系統上傳的照片：檔名「NN.jpg」，且位於上述公廁資料夾內 */
+function isOurPhoto(file, yearFolder) {
+  if (!/^\d{2,}\.jpg$/i.test(file.getName())) return false;
+  const p = file.getParents();
+  if (!p.hasNext()) return false;
+  return isOurToiletFolder(p.next(), yearFolder);
+}
+
+/**
+ * 撤銷上傳：
+ * - mode 'photos'：payload { folderId, fileIds[] } 撤銷指定照片；資料夾空了就一併移到垃圾桶
+ * - mode 'folders'：payload { folderIds[] } 撤銷整個公廁資料夾
+ * 只處理通過檢查的項目（本系統建立、24 小時內），其餘一律拒絕。
+ */
+function undoUpload(payload) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const yearFolder = getYearFolder(props);
+    const mode = payload && payload.mode;
+    const trashed = [];
+    const failed = [];
+    let folderHasFiles = false;
+
+    if (mode === 'photos') {
+      const ids = Array.isArray(payload.fileIds) ? payload.fileIds.filter(Boolean) : [];
+      if (ids.length === 0) return { success: false, message: '沒有指定要撤銷的照片' };
+      ids.forEach(id => {
+        try {
+          const file = DriveApp.getFileById(id);
+          if (file.isTrashed()) { trashed.push(id); return; }
+          if (!isOurPhoto(file, yearFolder) || Date.now() - file.getDateCreated().getTime() > UNDO_MAX_AGE_MS) {
+            failed.push(id);
+            return;
+          }
+          file.setTrashed(true);
+          trashed.push(id);
+        } catch (e) {
+          failed.push(id);
+        }
+      });
+      if (payload.folderId) {
+        try {
+          const folder = DriveApp.getFolderById(payload.folderId);
+          if (!folder.isTrashed() && isOurToiletFolder(folder, yearFolder)) {
+            folderHasFiles = folder.getFiles().hasNext();
+            if (!folderHasFiles) folder.setTrashed(true);
+          }
+        } catch (e) {
+          console.warn('檢查資料夾失敗:', e);
+        }
+      }
+    } else if (mode === 'folders') {
+      const ids = Array.isArray(payload.folderIds) ? payload.folderIds.filter(Boolean) : [];
+      if (ids.length === 0) return { success: false, message: '沒有指定要撤銷的資料夾' };
+      ids.forEach(id => {
+        try {
+          const folder = DriveApp.getFolderById(id);
+          if (folder.isTrashed()) { trashed.push(id); return; }
+          if (!isOurToiletFolder(folder, yearFolder)) { failed.push(id); return; }
+          folder.setTrashed(true);
+          trashed.push(id);
+        } catch (e) {
+          failed.push(id);
+        }
+      });
+    } else {
+      return { success: false, message: '未知的撤銷模式: ' + mode };
+    }
+
+    return {
+      success: failed.length === 0,
+      trashed: trashed,
+      failed: failed,
+      folderHasFiles: folderHasFiles,
+      message: failed.length ? '有 ' + failed.length + ' 個項目無法撤銷（可能超過 24 小時，請到 Drive 手動處理）' : ''
+    };
+  } catch (error) {
+    console.error('Undo Error:', error);
+    return { success: false, message: '伺服器錯誤：' + (error && error.message ? error.message : String(error)) };
   }
 }
 
