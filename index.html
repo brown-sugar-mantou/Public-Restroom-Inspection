@@ -447,6 +447,25 @@
       content-visibility: auto;
       contain-intrinsic-size: 92px 92px;
     }
+    .preview-grid.hide-uploaded .preview-item.uploaded-card {
+      display: none !important;
+    }
+    .all-done-banner {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 28px 14px;
+      color: #34D399;
+      font-weight: 800;
+      font-size: 15px;
+      line-height: 1.6;
+    }
+    .all-done-banner small {
+      display: block;
+      margin-top: 4px;
+      color: #94A3B8;
+      font-size: 12px;
+      font-weight: 700;
+    }
     .preview-item.selected-card {
       border-color: #38BDF8;
       box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.4);
@@ -715,13 +734,10 @@
               <i class="material-icons">add_a_photo</i> 載入照片 (支援 100~200 張)
             </button>
             
-            <!-- 第 2 列：3 顆輔助功能按鈕 (平分 3 等份，不擠壓、不直排) -->
+            <!-- 第 2 列：2 顆大輔助按鈕 (平分 2 等份) -->
             <div class="sub-tools-row">
-              <button type="button" id="reverseOrderBtn" class="btn-cartoon btn-cartoon-blue sub-tool-btn" onclick="reversePhotoQueueOrder()">
-                <i class="material-icons">swap_vert</i> 順序反轉
-              </button>
-              <button type="button" id="rangeSelectBtn" class="btn-cartoon btn-cartoon-amber sub-tool-btn">
-                <i class="material-icons">linear_scale</i> 區間連選
+              <button type="button" id="toggleHideUploadedBtn" class="btn-cartoon btn-cartoon-blue sub-tool-btn" onclick="toggleHideUploaded()">
+                <i class="material-icons">visibility_off</i> 隱藏已上傳
               </button>
               <button type="button" id="selectAllBtn" class="btn-cartoon btn-cartoon-purple sub-tool-btn">
                 <i class="material-icons">done_all</i> 全選
@@ -730,13 +746,17 @@
           </div>
 
           <div class="pool-stats-bar" id="poolStatsBar">
-            <span>⏱️ 排序：先巡照片排前面 (#1, #2...) ｜ 點首尾兩張按「區間連選」</span>
+            <span>⏱️ 依拍攝順序排列 (#1, #2...) ｜ 點縮圖勾選，長按看大圖</span>
           </div>
 
           <div class="preview-grid" id="preview">
             <div class="empty-state" id="photoEmpty" style="grid-column: 1 / -1;">
               <i class="material-icons">add_photo_alternate</i>
               <p style="font-size: 16px; font-weight: 800; color: #94A3B8;">點擊上方「載入照片」加入相簿照片</p>
+            </div>
+            <div class="all-done-banner hidden" id="photoAllDone">
+              🎉 本批照片已全部上傳完成！
+              <small>點擊上方「顯示已上傳」可檢視照片或撤銷上傳</small>
             </div>
           </div>
         </div>
@@ -1347,37 +1367,50 @@
       syncPreviewSelectionState();
     });
 
-    document.getElementById('rangeSelectBtn').addEventListener('click', () => {
-      let firstIdx = -1, lastIdx = -1;
-      for (let i = 0; i < photoQueue.length; i++) {
-        if (photoQueue[i].status !== 'success' && photoQueue[i].selected) {
-          if (firstIdx === -1) firstIdx = i;
-          lastIdx = i;
-        }
-      }
-      if (firstIdx === -1 || firstIdx === lastIdx) {
-        showToast('請先點選「起始」與「結束」照片至少 2 張，再按區間連選', 'error');
-        return;
-      }
-      for (let i = firstIdx; i <= lastIdx; i++) {
-        if (photoQueue[i].status !== 'success' && !photoQueue[i].selected) {
-          photoQueue[i].selected = true;
-        }
-      }
-      syncPreviewSelectionState();
-      showToast(`已連選第 #${firstIdx + 1} ~ #${lastIdx + 1} 張照片！`);
-    });
+    let hideUploaded = false;
 
-    function reversePhotoQueueOrder() {
-      if (photoQueue.length <= 1) return;
-      photoQueue.reverse();
-      const c = document.getElementById('preview');
-      const cards = Array.from(c.querySelectorAll('.preview-item'));
-      cards.reverse();
-      cards.forEach(card => c.appendChild(card));
-      refreshAllIndexBadges();
-      syncPreviewSelectionState();
-      showToast('已反轉照片排列順序');
+    function updateHideUploadedUI() {
+      const grid = document.getElementById('preview');
+      const btn = document.getElementById('toggleHideUploadedBtn');
+      const allDoneEl = document.getElementById('photoAllDone');
+      const uploadedCount = photoQueue.filter(p => p.status === 'success').length;
+      const pendingCount = photoQueue.length - uploadedCount;
+
+      if (grid) grid.classList.toggle('hide-uploaded', hideUploaded);
+
+      if (btn) {
+        if (hideUploaded) {
+          btn.classList.remove('btn-cartoon-blue');
+          btn.classList.add('btn-cartoon-amber');
+          btn.innerHTML = `<i class="material-icons">visibility</i> 顯示已上傳${uploadedCount > 0 ? ' (' + uploadedCount + ')' : ''}`;
+        } else {
+          btn.classList.remove('btn-cartoon-amber');
+          btn.classList.add('btn-cartoon-blue');
+          btn.innerHTML = '<i class="material-icons">visibility_off</i> 隱藏已上傳';
+        }
+      }
+
+      if (allDoneEl) {
+        const showDone = hideUploaded && photoQueue.length > 0 && pendingCount === 0;
+        allDoneEl.classList.toggle('hidden', !showDone);
+      }
+    }
+
+    function toggleHideUploaded() {
+      hideUploaded = !hideUploaded;
+      updateHideUploadedUI();
+      if (hideUploaded) {
+        scrollToFirstPendingPhoto();
+      }
+    }
+
+    function scrollToFirstPendingPhoto() {
+      const firstPending = document.querySelector('#preview .preview-item:not(.uploaded-card)');
+      if (firstPending) {
+        setTimeout(() => {
+          firstPending.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 180);
+      }
     }
 
     // ============================================================================
@@ -1690,6 +1723,7 @@
     // 預覽顯示後，在背景先把照片壓成 960px 上傳版存起來；按上傳時直接取用，不必再解碼一次原圖。
     // 優先壓「已勾選」的照片；上傳進行中只留 1 路，避免和上傳壓縮搶記憶體。沒壓好就退回即時壓縮。
     const PRECOMP_SLOTS = 2;
+    const PRECOMP_WINDOW = 15; // iPhone 防閃退：記憶體中最多只預壓前 15 張待傳照片
     const precompSlotActive = new Array(PRECOMP_SLOTS).fill(false);
     const precompSleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -1697,13 +1731,19 @@
       return it.status !== 'success' && !it.precomp && !it.precompPromise && !it.precompFailed;
     }
     function pickNextForPrecomp() {
+      let cachedCount = 0;
       let fallback = null;
       for (const it of photoQueue) {
-        if (!precompNeeded(it)) continue;
-        if (it.selected) return it;
+        if (it.status === 'success') continue;
+        if (it.precomp || it.precompPromise) {
+          cachedCount++;
+          continue;
+        }
+        if (it.precompFailed) continue;
+        if (it.selected) return it; // 已勾選的照片永遠優先預壓
         if (!fallback) fallback = it;
       }
-      return fallback;
+      return cachedCount < PRECOMP_WINDOW ? fallback : null;
     }
     function runPrecompOne(item) {
       item.precompPromise = compressImageOnDemand(item.file, 960, 0.48)
@@ -1770,13 +1810,14 @@
           selectAllBtn.innerHTML = '<i class="material-icons">done_all</i> 全選';
         }
       }
+      updateHideUploadedUI();
     }
 
     function createPreviewCardDOM(item, index) {
       const div = document.createElement('div');
       div.dataset.photoId = item.id;
       const isUploaded = (item.status === 'success');
-      div.className = `preview-item ${(item.selected || isUploaded) ? '' : 'unselected'} ${item.selected && !isUploaded ? 'selected-card' : ''}`;
+      div.className = `preview-item ${isUploaded ? 'uploaded-card' : ''} ${(item.selected || isUploaded) ? '' : 'unselected'} ${item.selected && !isUploaded ? 'selected-card' : ''}`;
 
       const img = document.createElement('img');
       img.src = item.previewUrl;
@@ -1904,7 +1945,7 @@
         if (!card) return;
 
         const isUploaded = (item.status === 'success');
-        card.className = `preview-item ${(item.selected || isUploaded) ? '' : 'unselected'} ${item.selected && !isUploaded ? 'selected-card' : ''}`;
+        card.className = `preview-item ${isUploaded ? 'uploaded-card' : ''} ${(item.selected || isUploaded) ? '' : 'unselected'} ${item.selected && !isUploaded ? 'selected-card' : ''}`;
 
         const cb = card.querySelector('input[type=checkbox]');
         if (cb) cb.checked = item.selected;
@@ -1978,8 +2019,20 @@
       let tCompressed = 0, tFirstDone = 0;
       let srvFolderMs = 0, srvFilesMs = 0;
       let totalUploaded = 0;
-      let sharedSeqNo = null;
-      let sharedFolderId = null;
+      // 檢查今天是否已上傳過同一間公廁：若有則自動併入原資料夾並接續編號
+      const todayForMerge = getLocalDateStr();
+      const existingRec = allHistory.find(h => h.code === selectedToilet.id && h.folderId && isRecordToday(h.time, todayForMerge));
+      let reuseExistingFolderId = existingRec ? existingRec.folderId : null;
+      let reuseExistingSeqNo = existingRec ? (existingRec.no || null) : null;
+      let baseStartIndex = 0;
+      if (reuseExistingFolderId) {
+        const savedNext = Number(existingRec.nextFileSeq) || 0;
+        const poolSameFolder = photoQueue.filter(p => p.status === 'success' && p.folderId === reuseExistingFolderId).length;
+        baseStartIndex = Math.max(savedNext, poolSameFolder);
+      }
+      let didMergeIntoExisting = false;
+      let sharedSeqNo = reuseExistingSeqNo;
+      let sharedFolderId = reuseExistingFolderId;
       let sharedFolderUrl = null;
       let accumulatedUrls = [];
       let hasError = false;
@@ -2021,9 +2074,10 @@
           unit: selectedToilet.unit,
           user: user,
           photos: firstBase64List,
-          existingFolderId: null,
-          existingSeqNo: null,
-          startIndex: 0,
+          existingFolderId: reuseExistingFolderId,
+          existingSeqNo: reuseExistingSeqNo,
+          startIndex: baseStartIndex,
+          verifyExistingFolder: Boolean(reuseExistingFolderId),
           isFinalBatch: batches.length === 1,
           totalPhotoCount: toUploadQueue.length,
           accumulatedUrls: []
@@ -2035,6 +2089,12 @@
 
         tFirstDone = performance.now();
         if (firstRes.timing) { srvFolderMs += firstRes.timing.folderMs || 0; srvFilesMs += firstRes.timing.filesMs || 0; }
+        if (reuseExistingFolderId && firstRes.folderId === reuseExistingFolderId) {
+          didMergeIntoExisting = true;
+        } else if (reuseExistingFolderId && firstRes.folderId !== reuseExistingFolderId) {
+          // 舊資料夾已失效並由後端重建，後續批次改從 0 接續
+          baseStartIndex = 0;
+        }
         sharedFolderId = firstRes.folderId;
         sharedFolderUrl = firstRes.folderUrl;
         sharedSeqNo = firstRes.seqNo;
@@ -2094,7 +2154,7 @@
                     photos: base64List,
                     existingFolderId: sharedFolderId,
                     existingSeqNo: sharedSeqNo,
-                    startIndex: batch.startIndex,
+                    startIndex: baseStartIndex + batch.startIndex,
                     isFinalBatch: false,
                     totalPhotoCount: toUploadQueue.length,
                     accumulatedUrls: []
@@ -2153,17 +2213,29 @@
           const tEnd = performance.now();
           const sec = (n) => (n / 1000).toFixed(1);
           console.log(`[上傳耗時] ${selectedToilet.id} ${totalUploaded} 張：壓縮 ${sec(tCompressed - tStart)}s｜首批上傳 ${sec(tFirstDone - tCompressed)}s｜其餘 ${sec(tEnd - tFirstDone)}s｜合計 ${sec(tEnd - tStart)}s｜預壓縮命中 ${preHit}/${toUploadQueue.length}｜伺服器累計：資料夾 ${sec(srvFolderMs)}s、建檔 ${sec(srvFilesMs)}s`);
-          showToast(`✅ ${selectedToilet.id} 上傳 ${totalUploaded} 張成功！（${sec(tEnd - tStart)} 秒）`);
-          allHistory.unshift({ 
-            no: sharedSeqNo || '-', 
-            code: selectedToilet.id, 
-            name: selectedToilet.name, 
-            user: user, 
-            time: new Date().toISOString(),
-            folderId: sharedFolderId
-          });
+          const mergeMsg = didMergeIntoExisting ? '（已併入原資料夾）' : '';
+          showToast(`✅ ${selectedToilet.id} 上傳 ${totalUploaded} 張成功${mergeMsg}！（${sec(tEnd - tStart)} 秒）`);
+
+          const nextSeqVal = baseStartIndex + totalUploaded;
+          const existingIdx = allHistory.findIndex(h => h.folderId === sharedFolderId);
+          if (existingIdx >= 0) {
+            allHistory[existingIdx].time = new Date().toISOString();
+            allHistory[existingIdx].nextFileSeq = Math.max(Number(allHistory[existingIdx].nextFileSeq) || 0, nextSeqVal);
+          } else {
+            allHistory.unshift({ 
+              no: sharedSeqNo || '-', 
+              code: selectedToilet.id, 
+              name: selectedToilet.name, 
+              user: user, 
+              time: new Date().toISOString(),
+              folderId: sharedFolderId,
+              nextFileSeq: nextSeqVal
+            });
+          }
           saveLocalDone();
           checkGroupCompletion();
+          startPrecompress(); // 釋放剛傳完的照片記憶體後，自動往後補壓下一批（維持 15 張視窗）
+          scrollToFirstPendingPhoto(); // 自動捲動到第一張待傳照片
         }
 
       } catch (error) {
