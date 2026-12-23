@@ -1888,7 +1888,7 @@
           const delBtn = card.querySelector('.delete-photo');
           if (delBtn) delBtn.remove();
           card.appendChild(buildUploadedOverlayDOM(item.uploadedTo, item));
-          item.file = null;
+          // item.file 要留著：撤銷後照片會變回待傳，需要原始檔才能重新上傳
         }
       });
 
@@ -1916,6 +1916,11 @@
       }
       if (!selectedToilet || !selectedToilet.id) {
         showToast('⚠️ 請先選擇要上傳的公廁名稱！', 'error');
+        return;
+      }
+
+      if (isUndoing) {
+        showToast('正在撤銷，請稍候再上傳', 'error');
         return;
       }
 
@@ -2181,7 +2186,7 @@
             <div class="sheet-handle"></div>
             <div class="sheet-title">撤銷已上傳照片</div>
             <div style="text-align:center; color:#94A3B8; font-size:13px; font-weight:700; margin-bottom:12px;">
-              ${escHtml(place + sub)}｜照片會移到 Drive 垃圾桶，30 天內可救回
+              ${escHtml(place + sub)}｜雲端照片移到垃圾桶，預覽區的照片會留著可重選
             </div>
             <div class="sheet-list">
               ${canPhoto ? '<div class="sheet-item" id="undoPhotoBtn"><span>↩ 只撤銷這一張</span></div>' : ''}
@@ -2197,13 +2202,17 @@
       setTimeout(() => { const o = document.getElementById('sheetOverlay'); if (o) o.classList.add('show'); }, 10);
     }
 
-    function removeUploadedItem(p) {
+    // 撤銷後把照片變回「未上傳」：留在預覽區原位，可重新勾選上傳到正確的公廁
+    function restoreToPending(p) {
       const idx = photoQueue.indexOf(p);
       if (idx < 0) return;
-      if (p.previewUrl && p.previewUrl.startsWith('blob:')) URL.revokeObjectURL(p.previewUrl);
-      photoQueue.splice(idx, 1);
+      p.status = 'pending';
+      p.selected = false;
+      p.uploadedTo = '';
+      p.toiletId = p.folderId = p.driveFileId = null;
+      p.precompFailed = false;
       const card = document.querySelector(`#preview .preview-item[data-photo-id="${p.id}"]`);
-      if (card) card.remove();
+      if (card) card.replaceWith(createPreviewCardDOM(p, idx));
     }
 
     async function performUndo(mode, item) {
@@ -2214,10 +2223,10 @@
       try {
         const today = getLocalDateStr();
         const toiletId = item.toiletId;
-        let payload, removeItems, folderIds = [];
+        let payload, undoneItems, folderIds = [];
         if (mode === 'photo') {
           payload = { mode: 'photos', folderId: item.folderId, fileIds: [item.driveFileId] };
-          removeItems = [item];
+          undoneItems = [item];
         } else {
           const set = new Set();
           if (item.folderId) set.add(item.folderId);
@@ -2225,13 +2234,12 @@
           photoQueue.forEach(p => { if (p.status === 'success' && p.toiletId === toiletId && p.folderId) set.add(p.folderId); });
           folderIds = Array.from(set);
           payload = { mode: 'folders', folderIds };
-          removeItems = photoQueue.filter(p => p.status === 'success' && p.toiletId === toiletId);
+          undoneItems = photoQueue.filter(p => p.status === 'success' && p.toiletId === toiletId);
         }
 
         const res = await callBackend('undoUpload', payload);
         if (!res || !res.success) throw new Error((res && res.message) || '撤銷失敗');
 
-        removeItems.forEach(removeUploadedItem);
         if (mode === 'photo') {
           // 該資料夾已經沒有照片 → 取消這次的「完成」記號
           if (!res.folderHasFiles) allHistory = allHistory.filter(h => h.folderId !== item.folderId);
@@ -2239,9 +2247,9 @@
           allHistory = allHistory.filter(h => !(h.code === toiletId && isRecordToday(h.time, today)));
         }
         saveLocalDone();
-        refreshAllIndexBadges();
+        undoneItems.forEach(restoreToPending); // 會清掉 folderId，必須放在上面比對完成記錄之後
         syncPreviewSelectionState();
-        if (photoQueue.length === 0) document.getElementById('photoEmpty').classList.remove('hidden');
+        startPrecompress();
 
         if (currentGroupRows.length > 0) {
           const curRow = currentGroupRows.find(r => selectedToilet && r[2] === selectedToilet.id) || currentGroupRows[0];
@@ -2250,7 +2258,7 @@
         if (mode === 'all' && currentGroupRows.some(r => r[2] === toiletId)) {
           switchSubTask(toiletId); // 切回被撤銷的那間，方便直接重新選照片上傳
         }
-        showToast(mode === 'photo' ? '已撤銷 1 張，可重新選擇照片' : '已撤銷，可重新選擇照片上傳');
+        showToast(mode === 'photo' ? '已撤銷 1 張，照片已變回未上傳，可重新勾選' : `已撤銷 ${undoneItems.length} 張，照片已變回未上傳，可重新勾選`);
       } catch (e) {
         console.error('Undo Error:', e);
         showToast('撤銷失敗：' + (e && e.message ? e.message : e), 'error');
