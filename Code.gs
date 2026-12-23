@@ -345,6 +345,16 @@ function withScriptLock(fn) {
   }
 }
 
+/** 取出未在垃圾桶內的項目。DriveApp 的 getFiles / getFolders / getFoldersByName 會連垃圾桶內的一起列出，必須自行排除 */
+function listLive(iterator) {
+  const list = [];
+  while (iterator.hasNext()) {
+    const item = iterator.next();
+    if (!item.isTrashed()) list.push(item);
+  }
+  return list;
+}
+
 /** 取得或建立年度資料夾 (115年巡檢專用)，優先使用快取的資料夾 ID */
 function getYearFolder(props) {
   const yearKey = 'CACHE_YEAR_FOLDER_115';
@@ -358,9 +368,7 @@ function getYearFolder(props) {
     }
   }
   const root = DriveApp.getRootFolder();
-  const folders = root.getFoldersByName('115年巡檢專用');
-  const list = [];
-  while (folders.hasNext()) list.push(folders.next());
+  const list = listLive(root.getFoldersByName('115年巡檢專用'));
   let yearFolder;
   if (list.length > 0) {
     list.sort((a, b) => b.getDateCreated().getTime() - a.getDateCreated().getTime());
@@ -377,9 +385,7 @@ function findOrCreateDateFolder(props, user, dateStr, dateKey) {
   cleanOldProperties(props, dateKey);
   const yearFolder = getYearFolder(props);
   const safeFolderName = sanitize(`${user}-${dateStr}巡檢照片`);
-  const folders = yearFolder.getFoldersByName(safeFolderName);
-  const list = [];
-  while (folders.hasNext()) list.push(folders.next());
+  const list = listLive(yearFolder.getFoldersByName(safeFolderName));
   let dateFolder;
   if (list.length > 0) {
     list.sort((a, b) => b.getDateCreated().getTime() - a.getDateCreated().getTime());
@@ -395,23 +401,76 @@ function findOrCreateDateFolder(props, user, dateStr, dateKey) {
 function scanMaxSeq(dateFolder) {
   let maxFromDrive = 0;
   try {
-    const subFolders = dateFolder.getFolders();
-    while (subFolders.hasNext()) {
-      const match = subFolders.next().getName().match(/^(\d+)\./);
+    listLive(dateFolder.getFolders()).forEach(f => {
+      const match = f.getName().match(/^(\d+)\./);
       if (match) {
         const num = parseInt(match[1], 10);
         if (num > maxFromDrive) maxFromDrive = num;
       }
-    }
+    });
   } catch (e) {
     maxFromDrive = 0;
   }
   return maxFromDrive;
 }
 
+/** 讀取因撤銷而空出來的序號（由小到大） */
+function readFreeSeqs(props, freeKey) {
+  try {
+    const list = JSON.parse(props.getProperty(freeKey) || '[]');
+    return Array.isArray(list) ? list.filter(n => n > 0).sort((a, b) => a - b) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+/**
+ * 撤銷公廁資料夾後，把它的序號還回去，讓下一次上傳接著用（不跳號）。
+ * 由日期資料夾 ID 反查是哪位巡檢員、哪一天；查不到代表不是今天的，序號不會再用，直接略過。
+ */
+function releaseToiletSeq(props, dateFolderId, seq) {
+  if (!dateFolderId || !(seq > 0)) return;
+  withScriptLock(() => {
+    const all = props.getProperties();
+    const prefix = 'CACHE_FOLDER_';
+    const cacheKey = Object.keys(all).find(k => k.startsWith(prefix) && all[k] === dateFolderId);
+    if (!cacheKey) return;
+    const suffix = cacheKey.slice(prefix.length);
+    const seqKey = `SEQ_${suffix}`;
+    const freeKey = `SEQ_FREE_${suffix}`;
+
+    let current = parseInt(all[seqKey], 10);
+    if (isNaN(current) || seq > current) return;
+    let free = readFreeSeqs(props, freeKey);
+    if (free.indexOf(seq) < 0) free.push(seq);
+    // 空號剛好在最尾端時直接把計數往回退，其餘留著補號
+    while (free.indexOf(current) >= 0) {
+      const last = current;
+      free = free.filter(n => n !== last);
+      current--;
+    }
+    props.setProperty(seqKey, String(current));
+    if (free.length) props.setProperty(freeKey, JSON.stringify(free));
+    else props.deleteProperty(freeKey);
+  });
+}
+
+/** 將公廁資料夾移到垃圾桶並釋出序號；序號釋出失敗只會跳號，不影響撤銷結果 */
+function trashToiletFolder(props, folder) {
+  const seq = parseInt(folder.getName(), 10);
+  const parents = folder.getParents();
+  const dateFolderId = parents.hasNext() ? parents.next().getId() : null;
+  folder.setTrashed(true);
+  try {
+    releaseToiletSeq(props, dateFolderId, seq);
+  } catch (e) {
+    console.warn('釋出序號失敗:', e);
+  }
+}
+
 /**
  * 建立公廁資料夾並取得序號：
- * 階段 1（短暫上鎖）：只做 ScriptProperties 的讀寫與序號遞增，保證序號唯一。
+ * 階段 1（短暫上鎖）：只做 ScriptProperties 的讀寫與序號遞增，保證序號唯一；有撤銷空出來的序號就先補。
  * 階段 2（不上鎖）：確認日期資料夾還在後建立公廁資料夾，Drive 慢操作不再擋住其他人。
  * 日期資料夾的快取 ID 失效（被刪除或丟進垃圾桶）時，會上鎖重建一次，序號沿用。
  */
@@ -419,6 +478,7 @@ function prepareToiletFolderAndSeq(user, dateStr, dateKey, toiletName) {
   const props = PropertiesService.getScriptProperties();
   const datePropKey = `CACHE_FOLDER_${user}_${dateKey}`;
   const seqKey = `SEQ_${user}_${dateKey}`;
+  const freeKey = `SEQ_FREE_${user}_${dateKey}`;
 
   let dateSeq = 0;
   let dateFolderId = null;
@@ -430,9 +490,18 @@ function prepareToiletFolderAndSeq(user, dateStr, dateKey, toiletName) {
     let cachedSeq = parseInt(props.getProperty(seqKey), 10);
     if (isNaN(cachedSeq) || cachedSeq < 0) {
       cachedSeq = scanMaxSeq(DriveApp.getFolderById(dateFolderId));
+      props.deleteProperty(freeKey);
+      props.setProperty(seqKey, String(cachedSeq));
     }
-    dateSeq = cachedSeq + 1;
-    props.setProperty(seqKey, String(dateSeq));
+    const free = readFreeSeqs(props, freeKey);
+    if (free.length) {
+      dateSeq = free.shift();
+      if (free.length) props.setProperty(freeKey, JSON.stringify(free));
+      else props.deleteProperty(freeKey);
+    } else {
+      dateSeq = cachedSeq + 1;
+      props.setProperty(seqKey, String(dateSeq));
+    }
   });
 
   let dateFolder = null;
@@ -461,7 +530,7 @@ function uploadDataBatch(payload) {
     const tStart = Date.now();
     const {
       type, township, id, name, unit, user, photos,
-      existingFolderId, existingSeqNo, startIndex = 0
+      existingFolderId, existingSeqNo, startIndex = 0, verifyExistingFolder = false
     } = payload;
 
     if (!photos || !Array.isArray(photos) || photos.length === 0) {
@@ -474,13 +543,17 @@ function uploadDataBatch(payload) {
 
     let toiletFolder = null;
     let dateSeq = existingSeqNo;
+    let firstIndex = startIndex;
 
     if (existingFolderId) {
       try {
         toiletFolder = DriveApp.getFolderById(existingFolderId);
+        // 併入先前的資料夾時，已在垃圾桶的不能再用，否則新照片會跟著進垃圾桶
+        if (verifyExistingFolder && toiletFolder.isTrashed()) toiletFolder = null;
       } catch (e) {
         console.warn('無法取得既有資料夾，將重新建立:', e);
       }
+      if (!toiletFolder && verifyExistingFolder) firstIndex = 0; // 重建的新資料夾，照片從 01 編起
     }
 
     if (!toiletFolder) {
@@ -494,7 +567,7 @@ function uploadDataBatch(payload) {
     photos.forEach((b64, idx) => {
       if (!b64) { fileIds.push(null); return; }
       const cleanBase64 = b64.includes('base64,') ? b64.split('base64,')[1] : b64;
-      const fileSeq = startIndex + idx + 1;
+      const fileSeq = firstIndex + idx + 1;
       const blob = Utilities.newBlob(
         Utilities.base64Decode(cleanBase64),
         'image/jpeg',
@@ -553,6 +626,7 @@ function isOurPhoto(file, yearFolder) {
  * 撤銷上傳：
  * - mode 'photos'：payload { folderId, fileIds[] } 撤銷指定照片；資料夾空了就一併移到垃圾桶
  * - mode 'folders'：payload { folderIds[] } 撤銷整個公廁資料夾
+ * 資料夾移到垃圾桶時會一併釋出它的序號，下一次上傳會補用。
  * 只處理通過檢查的項目（本系統建立、24 小時內），其餘一律拒絕。
  */
 function undoUpload(payload) {
@@ -585,8 +659,8 @@ function undoUpload(payload) {
         try {
           const folder = DriveApp.getFolderById(payload.folderId);
           if (!folder.isTrashed() && isOurToiletFolder(folder, yearFolder)) {
-            folderHasFiles = folder.getFiles().hasNext();
-            if (!folderHasFiles) folder.setTrashed(true);
+            folderHasFiles = listLive(folder.getFiles()).length > 0;
+            if (!folderHasFiles) trashToiletFolder(props, folder);
           }
         } catch (e) {
           console.warn('檢查資料夾失敗:', e);
@@ -600,7 +674,7 @@ function undoUpload(payload) {
           const folder = DriveApp.getFolderById(id);
           if (folder.isTrashed()) { trashed.push(id); return; }
           if (!isOurToiletFolder(folder, yearFolder)) { failed.push(id); return; }
-          folder.setTrashed(true);
+          trashToiletFolder(props, folder);
           trashed.push(id);
         } catch (e) {
           failed.push(id);
