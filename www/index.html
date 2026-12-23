@@ -905,6 +905,8 @@
             google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).uploadDataBatch(payload);
           } else if (action === 'undoUpload') {
             google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).undoUpload(payload);
+          } else if (action === 'checkUploads') {
+            google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).checkUploads(payload);
           } else {
             reject(new Error('未知的 GAS 呼叫: ' + action));
           }
@@ -999,6 +1001,7 @@
     async function forceSyncMasterData() {
       showToast('正在同步最新公廁名冊與團隊紀錄...');
       await fetchDataInBackground(true);
+      await reconcileWithCloud(true);
     }
 
     async function fetchDataInBackground(showSuccessToast = false, forceRefresh = false, signal, keepSelection = false) {
@@ -1073,6 +1076,8 @@
         appMain.style.display = 'block';
         appMain.style.opacity = '1';
       }, 200);
+
+      reconcileWithCloud(); // 背景核對，不擋畫面
     }
 
     // 名單超過 12 小時沒同步，App 回到前景時自動補同步一次（失敗 30 分鐘內不重試）
@@ -1097,8 +1102,63 @@
     }
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') maybeResyncRoster();
+      if (document.visibilityState !== 'visible') return;
+      maybeResyncRoster();
+      if (rosterSynced && !isEntering) reconcileWithCloud();
     });
+
+    // ===== 核對雲端：照片若已在 Drive 被刪除，把「已上傳」改回未上傳 =====
+    // 進入 App、從其他 App 切回來、按同步鈕時執行；今天沒有上傳紀錄就不連線，沒有變動也不打擾。
+    const CLOUD_CHECK_GAP_MS = 15 * 1000;
+    const CLOUD_FRESH_MS = 30 * 1000; // 剛傳完的照片，Drive 列表可能還沒更新，先不判斷
+    let checkingCloud = false, lastCloudCheck = 0;
+
+    async function reconcileWithCloud(manual = false) {
+      if (checkingCloud || isUploading || isUndoing) return;
+      if (!manual && Date.now() - lastCloudCheck < CLOUD_CHECK_GAP_MS) return;
+
+      const today = getLocalDateStr();
+      const uploadedItems = () => photoQueue.filter(p => p.status === 'success' && p.folderId);
+      const folderIds = Array.from(new Set(
+        allHistory.filter(h => h.folderId && isRecordToday(h.time, today)).map(h => h.folderId)
+          .concat(uploadedItems().map(p => p.folderId))
+      ));
+      if (folderIds.length === 0) return;
+
+      checkingCloud = true;
+      lastCloudCheck = Date.now();
+      const freshAfter = lastCloudCheck - CLOUD_FRESH_MS;
+      try {
+        const res = await callBackend('checkUploads', { folderIds });
+        if (!res || !res.success) throw new Error((res && res.message) || '伺服器沒有回應');
+        if (isUploading || isUndoing) return; // 核對途中又開始上傳／撤銷，這次結果作廢
+
+        const files = res.files || {};
+        const isFresh = id => allHistory.some(h => h.folderId === id && new Date(h.time).getTime() > freshAfter)
+          || uploadedItems().some(p => p.folderId === id && p.uploadedAt > freshAfter);
+        const gone = new Set(res.gone || []);
+        Object.keys(files).forEach(id => { if (files[id].length === 0 && !isFresh(id)) gone.add(id); });
+
+        const lostItems = uploadedItems().filter(p => gone.has(p.folderId)
+          || (p.driveFileId && files[p.folderId] && !files[p.folderId].includes(p.driveFileId) && !isFresh(p.folderId)));
+        const lostRecords = allHistory.filter(h => gone.has(h.folderId));
+        if (lostItems.length === 0 && lostRecords.length === 0) return;
+
+        allHistory = allHistory.filter(h => !gone.has(h.folderId));
+        saveLocalDone();
+        lostItems.forEach(restoreToPending);
+        refreshAfterUndo();
+        const places = new Set(lostRecords.map(h => h.code)).size;
+        showToast(places > 0
+          ? `雲端已刪除 ${places} 間的照片，已改回未上傳`
+          : `雲端已刪除 ${lostItems.length} 張照片，已改回未上傳`);
+      } catch (e) {
+        console.warn('核對雲端照片失敗:', e);
+        if (manual) showToast('無法核對雲端照片：' + (e && e.message ? e.message : e), 'error');
+      } finally {
+        checkingCloud = false;
+      }
+    }
 
     function editProfile() {
       const newName = prompt("請輸入新的巡檢員姓名：", getUserName());
@@ -2029,6 +2089,7 @@
           p.toiletId = uploadToiletId;
           p.folderId = sharedFolderId;
           p.driveFileId = (firstRes.fileIds || [])[i] || null;
+          p.uploadedAt = Date.now();
         });
         totalUploaded += firstBatch.items.length;
         syncPreviewSelectionState();
@@ -2105,6 +2166,7 @@
                   p.toiletId = uploadToiletId;
                   p.folderId = sharedFolderId;
                   p.driveFileId = (okRes && okRes.fileIds || [])[i] || null;
+                  p.uploadedAt = Date.now();
                 });
                 totalUploaded += batch.items.length;
                 syncPreviewSelectionState();
@@ -2215,6 +2277,16 @@
       if (card) card.replaceWith(createPreviewCardDOM(p, idx));
     }
 
+    // 照片變回未上傳後，更新預覽區與廁間的完成記號
+    function refreshAfterUndo() {
+      syncPreviewSelectionState();
+      startPrecompress();
+      if (currentGroupRows.length > 0) {
+        const curRow = currentGroupRows.find(r => selectedToilet && r[2] === selectedToilet.id) || currentGroupRows[0];
+        renderSubTasks(curRow);
+      }
+    }
+
     async function performUndo(mode, item) {
       if (isUndoing) return;
       isUndoing = true;
@@ -2248,13 +2320,7 @@
         }
         saveLocalDone();
         undoneItems.forEach(restoreToPending); // 會清掉 folderId，必須放在上面比對完成記錄之後
-        syncPreviewSelectionState();
-        startPrecompress();
-
-        if (currentGroupRows.length > 0) {
-          const curRow = currentGroupRows.find(r => selectedToilet && r[2] === selectedToilet.id) || currentGroupRows[0];
-          renderSubTasks(curRow);
-        }
+        refreshAfterUndo();
         if (mode === 'all' && currentGroupRows.some(r => r[2] === toiletId)) {
           switchSubTask(toiletId); // 切回被撤銷的那間，方便直接重新選照片上傳
         }

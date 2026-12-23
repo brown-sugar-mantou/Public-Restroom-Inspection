@@ -61,6 +61,10 @@ function doPost(e) {
       return createJsonResponse(undoUpload(body.payload || body));
     }
 
+    if (action === 'checkUploads') {
+      return createJsonResponse(checkUploads(body.payload || body));
+    }
+
     return createJsonResponse({ success: false, message: '未知的 action: ' + action });
   } catch (err) {
     console.error('doPost Error:', err);
@@ -397,132 +401,194 @@ function findOrCreateDateFolder(props, user, dateStr, dateKey) {
   return dateFolder;
 }
 
-/** 掃描日期資料夾內最大的「NN.」序號（僅在當日首次沒有快取時使用） */
-function scanMaxSeq(dateFolder) {
-  let maxFromDrive = 0;
-  try {
-    listLive(dateFolder.getFolders()).forEach(f => {
-      const match = f.getName().match(/^(\d+)\./);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxFromDrive) maxFromDrive = num;
-      }
-    });
-  } catch (e) {
-    maxFromDrive = 0;
-  }
-  return maxFromDrive;
-}
+// ===== 公廁資料夾序號：以 Drive 上實際存在的資料夾為準 =====
+// 每次建立新資料夾時列出日期資料夾內現有的「NN.」，取最小的空號；在 Drive 手動刪除或在 App 撤銷，序號都會自動空出來。
+// 屬性 SEQ_MAP_{人名}_{日期} 只補足 Drive 列表看不到的短暫狀態：
+//   a: { 序號: [資料夾ID 或 null(建立中), 時間] } 已配號但列表還沒出現的資料夾
+//   t: { 資料夾ID: 時間 }                        剛撤銷、列表可能還沒更新的資料夾
+const SEQ_CREATING_MS = 3 * 60 * 1000;
+const SEQ_LIST_LAG_MS = 2 * 60 * 1000;
 
-/** 讀取因撤銷而空出來的序號（由小到大） */
-function readFreeSeqs(props, freeKey) {
-  try {
-    const list = JSON.parse(props.getProperty(freeKey) || '[]');
-    return Array.isArray(list) ? list.filter(n => n > 0).sort((a, b) => a - b) : [];
-  } catch (e) {
-    return [];
-  }
-}
-
-/**
- * 撤銷公廁資料夾後，把它的序號還回去，讓下一次上傳接著用（不跳號）。
- * 由日期資料夾 ID 反查是哪位巡檢員、哪一天；查不到代表不是今天的，序號不會再用，直接略過。
- */
-function releaseToiletSeq(props, dateFolderId, seq) {
-  if (!dateFolderId || !(seq > 0)) return;
-  withScriptLock(() => {
-    const all = props.getProperties();
-    const prefix = 'CACHE_FOLDER_';
-    const cacheKey = Object.keys(all).find(k => k.startsWith(prefix) && all[k] === dateFolderId);
-    if (!cacheKey) return;
-    const suffix = cacheKey.slice(prefix.length);
-    const seqKey = `SEQ_${suffix}`;
-    const freeKey = `SEQ_FREE_${suffix}`;
-
-    let current = parseInt(all[seqKey], 10);
-    if (isNaN(current) || seq > current) return;
-    let free = readFreeSeqs(props, freeKey);
-    if (free.indexOf(seq) < 0) free.push(seq);
-    // 空號剛好在最尾端時直接把計數往回退，其餘留著補號
-    while (free.indexOf(current) >= 0) {
-      const last = current;
-      free = free.filter(n => n !== last);
-      current--;
-    }
-    props.setProperty(seqKey, String(current));
-    if (free.length) props.setProperty(freeKey, JSON.stringify(free));
-    else props.deleteProperty(freeKey);
+/** 在鎖內讀出序號狀態、交給 fn 修改後寫回 */
+function updateSeqState(props, stateKey, fn) {
+  return withScriptLock(() => {
+    let state = {};
+    try { state = JSON.parse(props.getProperty(stateKey) || '{}') || {}; } catch (e) { state = {}; }
+    if (!state.a) state.a = {};
+    if (!state.t) state.t = {};
+    const result = fn(state);
+    props.setProperty(stateKey, JSON.stringify(state));
+    return result;
   });
 }
 
-/** 將公廁資料夾移到垃圾桶並釋出序號；序號釋出失敗只會跳號，不影響撤銷結果 */
+/** 資料夾是否還在（自己與上層都不在垃圾桶） */
+function isLiveFolder(folder) {
+  if (folder.isTrashed()) return false;
+  const parents = folder.getParents();
+  return parents.hasNext() && !parents.next().isTrashed();
+}
+
+/** 取得今天的日期資料夾；快取的 ID 已失效（被刪除或丟進垃圾桶）時重建 */
+function getDateFolder(props, user, dateStr, dateKey) {
+  const datePropKey = `CACHE_FOLDER_${user}_${dateKey}`;
+  const cachedId = props.getProperty(datePropKey);
+  if (cachedId) {
+    try {
+      const f = DriveApp.getFolderById(cachedId);
+      if (isLiveFolder(f)) return f;
+    } catch (e) {
+      console.warn('日期資料夾已失效，將重新建立:', e);
+    }
+  }
+  return withScriptLock(() => findOrCreateDateFolder(props, user, dateStr, dateKey));
+}
+
+/** 從現有資料夾與暫存狀態算出最小的空號，並先佔住 */
+function takeNextSeq(state, folders, dateFolderId) {
+  const now = Date.now();
+  const used = {};
+  const listed = {};
+  Object.keys(state.t).forEach(id => { if (now - state.t[id] > SEQ_LIST_LAG_MS) delete state.t[id]; });
+  folders.forEach(f => {
+    listed[f.getId()] = true;
+    if (state.t[f.getId()]) return;
+    const n = parseInt(f.getName(), 10);
+    if (n > 0) used[n] = true;
+  });
+  Object.keys(state.a).forEach(n => {
+    const folderId = state.a[n][0];
+    if (!folderId) {
+      if (now - state.a[n][1] < SEQ_CREATING_MS) used[n] = true;
+      else delete state.a[n];
+      return;
+    }
+    if (listed[folderId]) { delete state.a[n]; return; } // 列表已看得到，之後以列表為準
+    let alive = false;
+    try {
+      const f = DriveApp.getFolderById(folderId);
+      alive = isLiveFolder(f) && f.getParents().next().getId() === dateFolderId;
+    } catch (e) {
+      alive = false;
+    }
+    if (alive) used[n] = true;
+    else delete state.a[n];
+  });
+  let seq = 1;
+  while (used[seq]) seq++;
+  state.a[seq] = [null, now];
+  return seq;
+}
+
+/** 將公廁資料夾移到垃圾桶，並記下它的序號已空出；記錄失敗最多只是跳號，不影響撤銷結果 */
 function trashToiletFolder(props, folder) {
-  const seq = parseInt(folder.getName(), 10);
+  const folderId = folder.getId();
   const parents = folder.getParents();
   const dateFolderId = parents.hasNext() ? parents.next().getId() : null;
   folder.setTrashed(true);
   try {
-    releaseToiletSeq(props, dateFolderId, seq);
+    // 由日期資料夾 ID 反查是哪位巡檢員、哪一天；查不到代表不是今天的，序號不會再用
+    const all = props.getProperties();
+    const prefix = 'CACHE_FOLDER_';
+    const cacheKey = Object.keys(all).find(k => k.startsWith(prefix) && all[k] === dateFolderId);
+    if (!cacheKey) return;
+    updateSeqState(props, `SEQ_MAP_${cacheKey.slice(prefix.length)}`, state => {
+      Object.keys(state.a).forEach(n => { if (state.a[n][0] === folderId) delete state.a[n]; });
+      state.t[folderId] = Date.now();
+    });
   } catch (e) {
-    console.warn('釋出序號失敗:', e);
+    console.warn('更新序號狀態失敗:', e);
   }
 }
 
 /**
- * 建立公廁資料夾並取得序號：
- * 階段 1（短暫上鎖）：只做 ScriptProperties 的讀寫與序號遞增，保證序號唯一；有撤銷空出來的序號就先補。
- * 階段 2（不上鎖）：確認日期資料夾還在後建立公廁資料夾，Drive 慢操作不再擋住其他人。
- * 日期資料夾的快取 ID 失效（被刪除或丟進垃圾桶）時，會上鎖重建一次，序號沿用。
+ * 建立公廁資料夾並取得序號。Drive 列表與建立資料夾都在鎖外進行，鎖內只做配號，避免擋住其他人。
+ * 若同一間公廁留有空資料夾（照片在 Drive 被刪光），直接沿用該資料夾與序號。
  */
 function prepareToiletFolderAndSeq(user, dateStr, dateKey, toiletName) {
   const props = PropertiesService.getScriptProperties();
-  const datePropKey = `CACHE_FOLDER_${user}_${dateKey}`;
-  const seqKey = `SEQ_${user}_${dateKey}`;
-  const freeKey = `SEQ_FREE_${user}_${dateKey}`;
+  const stateKey = `SEQ_MAP_${user}_${dateKey}`;
+  const safeToiletName = sanitize(toiletName || '未命名公廁');
+  const dateFolder = getDateFolder(props, user, dateStr, dateKey);
+  const folders = listLive(dateFolder.getFolders());
 
-  let dateSeq = 0;
-  let dateFolderId = null;
-  withScriptLock(() => {
-    dateFolderId = props.getProperty(datePropKey);
-    if (!dateFolderId) {
-      dateFolderId = findOrCreateDateFolder(props, user, dateStr, dateKey).getId();
-    }
-    let cachedSeq = parseInt(props.getProperty(seqKey), 10);
-    if (isNaN(cachedSeq) || cachedSeq < 0) {
-      cachedSeq = scanMaxSeq(DriveApp.getFolderById(dateFolderId));
-      props.deleteProperty(freeKey);
-      props.setProperty(seqKey, String(cachedSeq));
-    }
-    const free = readFreeSeqs(props, freeKey);
-    if (free.length) {
-      dateSeq = free.shift();
-      if (free.length) props.setProperty(freeKey, JSON.stringify(free));
-      else props.deleteProperty(freeKey);
-    } else {
-      dateSeq = cachedSeq + 1;
-      props.setProperty(seqKey, String(dateSeq));
-    }
-  });
+  const emptyOne = folders.find(f =>
+    /^\d+\./.test(f.getName()) &&
+    f.getName().replace(/^\d+\./, '') === safeToiletName &&
+    Date.now() - f.getDateCreated().getTime() > 60 * 1000 && // 剛建立的可能正在上傳
+    listLive(f.getFiles()).length === 0
+  );
+  if (emptyOne) return { toiletFolder: emptyOne, dateSeq: parseInt(emptyOne.getName(), 10) };
 
-  let dateFolder = null;
+  const dateSeq = updateSeqState(props, stateKey, state => takeNextSeq(state, folders, dateFolder.getId()));
+  let toiletFolder = null;
   try {
-    const f = DriveApp.getFolderById(dateFolderId);
-    if (f && !f.isTrashed()) dateFolder = f;
-  } catch (e) {
-    dateFolder = null;
-  }
-  if (!dateFolder) {
-    withScriptLock(() => {
-      props.deleteProperty(datePropKey);
-      dateFolder = findOrCreateDateFolder(props, user, dateStr, dateKey);
+    toiletFolder = dateFolder.createFolder(`${String(dateSeq).padStart(2, '0')}.${safeToiletName}`);
+  } finally {
+    // 建立成功就記下 ID；失敗則把序號還回去，重試時不跳號
+    updateSeqState(props, stateKey, state => {
+      if (toiletFolder) state.a[dateSeq] = [toiletFolder.getId(), Date.now()];
+      else delete state.a[dateSeq];
     });
   }
-
-  const safeToiletName = sanitize(toiletName || '未命名公廁');
-  const toiletFolderName = `${String(dateSeq).padStart(2, '0')}.${safeToiletName}`;
-  const toiletFolder = dateFolder.createFolder(toiletFolderName);
-
   return { toiletFolder, dateSeq };
+}
+
+/**
+ * 核對 App 記錄的已上傳資料夾在 Drive 是否還在（唯讀，不會更動任何檔案）。
+ * payload { folderIds[] } → { gone: [已刪除的資料夾ID], files: { 資料夾ID: [現有照片ID] } }
+ * 無法確定的（例如 Drive 暫時故障）兩邊都不列，App 會維持原狀。
+ */
+function checkUploads(payload) {
+  try {
+    const ids = (Array.isArray(payload && payload.folderIds) ? payload.folderIds : [])
+      .filter((id, i, arr) => id && typeof id === 'string' && arr.indexOf(id) === i).slice(0, 200);
+    const yearId = getYearFolder(PropertiesService.getScriptProperties()).getId();
+    const gone = [];
+    const files = {};
+    const notFound = [];
+    const dateFolders = {}; // 日期資料夾只查一次：'live' / 'trashed' / 'other'
+
+    ids.forEach(id => {
+      let folder;
+      try {
+        folder = DriveApp.getFolderById(id);
+      } catch (e) {
+        notFound.push(id);
+        return;
+      }
+      try {
+        const parents = folder.getParents();
+        if (!parents.hasNext() || !/^\d+\./.test(folder.getName())) return;
+        const dateFolder = parents.next();
+        const dateId = dateFolder.getId();
+        if (!dateFolders[dateId]) {
+          const grand = dateFolder.getParents();
+          if (!/巡檢照片$/.test(dateFolder.getName()) || !grand.hasNext() || grand.next().getId() !== yearId) dateFolders[dateId] = 'other';
+          else dateFolders[dateId] = dateFolder.isTrashed() ? 'trashed' : 'live';
+        }
+        if (dateFolders[dateId] === 'other') return;
+        if (dateFolders[dateId] === 'trashed' || folder.isTrashed()) gone.push(id);
+        else files[id] = listLive(folder.getFiles()).map(f => f.getId());
+      } catch (e) {
+        console.warn('核對資料夾失敗，維持原狀:', e);
+      }
+    });
+
+    // 找不到的再確認一次：Drive 本身正常、但這個 ID 仍取不到，才算永久刪除
+    notFound.forEach(id => {
+      DriveApp.getFolderById(yearId).getName(); // Drive 故障時會丟出例外，整批視為無法核對
+      try {
+        DriveApp.getFolderById(id);
+      } catch (e) {
+        gone.push(id);
+      }
+    });
+    return { success: true, gone: gone, files: files };
+  } catch (error) {
+    console.error('Check Error:', error);
+    return { success: false, message: '無法核對雲端照片：' + (error && error.message ? error.message : String(error)) };
+  }
 }
 
 function uploadDataBatch(payload) {
@@ -549,7 +615,10 @@ function uploadDataBatch(payload) {
       try {
         toiletFolder = DriveApp.getFolderById(existingFolderId);
         // 併入先前的資料夾時，已在垃圾桶的不能再用，否則新照片會跟著進垃圾桶
-        if (verifyExistingFolder && toiletFolder.isTrashed()) toiletFolder = null;
+        if (verifyExistingFolder) {
+          if (!isLiveFolder(toiletFolder)) toiletFolder = null;
+          else if (listLive(toiletFolder.getFiles()).length === 0) firstIndex = 0; // 照片已在 Drive 被刪光，從 01 編起
+        }
       } catch (e) {
         console.warn('無法取得既有資料夾，將重新建立:', e);
       }
@@ -584,6 +653,7 @@ function uploadDataBatch(payload) {
       folderId: toiletFolder.getId(),
       folderUrl: toiletFolder.getUrl(),
       fileIds: fileIds,
+      startIndex: firstIndex, // 實際採用的起始編號，前端後續批次以此為準
       name: name,
       code: id,
       // 伺服器端耗時（毫秒），供前端 console 判斷哪一段最慢
@@ -626,7 +696,7 @@ function isOurPhoto(file, yearFolder) {
  * 撤銷上傳：
  * - mode 'photos'：payload { folderId, fileIds[] } 撤銷指定照片；資料夾空了就一併移到垃圾桶
  * - mode 'folders'：payload { folderIds[] } 撤銷整個公廁資料夾
- * 資料夾移到垃圾桶時會一併釋出它的序號，下一次上傳會補用。
+ * 資料夾移到垃圾桶後序號會空出來，下一次上傳會補用。
  * 只處理通過檢查的項目（本系統建立、24 小時內），其餘一律拒絕。
  */
 function undoUpload(payload) {
